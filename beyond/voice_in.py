@@ -250,6 +250,4 @@ class SpeechInput:
             beam=3,
             language="en",
         )
-        if text:
-            print(f"You: {text}")
         return text
