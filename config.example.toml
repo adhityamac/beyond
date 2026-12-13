@@ -1,0 +1,40 @@
+# Beyond Phase 2 configuration example.
+# Copy to config.toml and edit as needed (config.toml is gitignored).
+
+# Assistant identity and LLM settings
+name = "Beyond"
+model = "qwen35-abl-32k"              # Ollama chat model (or override via BEYOND_MODEL env var)
+embed_model = "qwen3-embedding:0.6b"  # Ollama embedding model for semantic memory
+num_ctx = 32768                       # Context window; match Modelfile to avoid model reload
+keep_alive = "20m"                    # Unload model from VRAM after idle duration
+max_history = 20                      # Maximum conversation turns retained in context
+
+# Input / wake word settings
+hotkey = "f9"                         # Hold-to-talk key
+wake_enabled = true                   # Enable hands-free wake word detection
+wake_word = "beyond"                  # Spoken wake word
+
+# Speech synthesis and recognition
+voice = "en-GB-RyanNeural"            # edge-tts voice (e.g., en-US-GuyNeural, en-GB-SoniaNeural)
+tts_rate = "+5%"                      # Speech rate adjustment for edge-tts
+stt_size = "small.en"                 # faster-whisper model size
+sample_rate = 16000                   # Audio capture sample rate (Hz)
+speech_rms = 0.0                      # Mic loudness threshold; 0.0 = auto-calibrate on startup
+
+# Long-term memory settings
+top_k_memories = 6                    # Number of semantic memories retrieved per turn
+memory_dedup_threshold = 0.90         # Cosine similarity threshold for deduplicating facts
+
+# File search sandbox
+allowed_search_dirs = ["Desktop", "Documents", "Downloads"]
+
+# Whitelisted applications that open_app may launch
+[apps]
+notepad = "notepad"
+calculator = "calc"
+paint = "mspaint"
+"file explorer" = "explorer"
+chrome = "chrome"
+edge = "msedge"
+vscode = "code"
+spotify = "spotify"
