@@ -117,7 +117,7 @@ def test_detect_capabilities_parses_tools_and_thinking() -> None:
         "m", show_fn=lambda _: SimpleNamespace(capabilities=["completion", "tools", "thinking"])
     ) == (True, True)
     assert detect_capabilities(
-        "m", show_fn=lambda _: SimpleNamespace(capabilities=["completion", "tools"])
+        "m", show_fn=lambda _: {"capabilities": ["completion", "tools"]}
     ) == (True, False)
     assert detect_capabilities(
         "m", show_fn=lambda _: SimpleNamespace(capabilities=["completion"])

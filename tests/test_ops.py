@@ -15,6 +15,13 @@ from beyond.autostart import get_startup_dir, install_startup, remove_startup
 from beyond.config import BeyondConfig
 from beyond.doctor import run_doctor
 from beyond.logging_setup import setup_logging
+from beyond.ollama_probe import (
+    RunningModel,
+    extract_capabilities,
+    extract_model_names,
+    extract_running_models,
+    has_model,
+)
 
 
 def _close_beyond_handlers() -> None:
@@ -266,3 +273,43 @@ def test_install_and_remove_startup(tmp_path: Path) -> None:
 
     msg_missing = remove_startup(startup_dir=startup_dir)
     assert "No startup launcher found" in msg_missing
+
+
+# ---------------------------------------------------------------------------
+# ollama_probe tests
+# ---------------------------------------------------------------------------
+
+
+def test_ollama_probe_extract_model_names_handles_sdk_and_dict_shapes() -> None:
+    assert extract_model_names(None) == []
+    assert extract_model_names({"models": None}) == []
+    assert extract_model_names(["a", "b"]) == ["a", "b"]
+    assert extract_model_names(
+        SimpleNamespace(models=[SimpleNamespace(model="qwen3.5:4b"), {"model": "nomic"}, "raw"])
+    ) == ["qwen3.5:4b", "nomic", "raw"]
+
+
+def test_ollama_probe_has_model_matches_exact_and_latest() -> None:
+    names = ["qwen3.5:4b", "nomic-embed-text:latest"]
+    assert has_model(names, "qwen3.5:4b") is True
+    assert has_model(names, "nomic-embed-text") is True
+    assert has_model(names, "  ") is False
+    assert has_model(names, "missing") is False
+
+
+def test_ollama_probe_extract_capabilities_and_running_models() -> None:
+    assert extract_capabilities({"capabilities": ["tools", "thinking"]}) == ["tools", "thinking"]
+    assert extract_capabilities(SimpleNamespace(capabilities=["completion"])) == ["completion"]
+    assert extract_capabilities(None) == []
+
+    ps_obj = SimpleNamespace(
+        models=[
+            SimpleNamespace(model="qwen3.5:4b", size=4_000, size_vram=4_000),
+            {"model": "embed", "size": 1_000, "size_vram": 0},
+        ]
+    )
+    assert extract_running_models(ps_obj) == [
+        RunningModel(model="qwen3.5:4b", size=4_000, size_vram=4_000),
+        RunningModel(model="embed", size=1_000, size_vram=0),
+    ]
+    assert extract_running_models({"models": None}) == []

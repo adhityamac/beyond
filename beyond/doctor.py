@@ -14,34 +14,9 @@ from typing import Any
 import ollama
 import sounddevice as sd
 
+from beyond.ollama_probe import extract_model_names, extract_running_models, has_model
+
 __all__ = ["run_doctor"]
-
-
-def _extract_model_names(listed: Any) -> list[str]:
-    """Extract model name strings from an ollama.list() response or mock."""
-    models = getattr(listed, "models", None)
-    if models is None and isinstance(listed, dict):
-        models = listed.get("models", [])
-    if models is None:
-        models = listed or []
-    names: list[str] = []
-    for item in models:
-        if isinstance(item, str):
-            names.append(item)
-        elif isinstance(item, dict) and "model" in item:
-            names.append(str(item["model"]))
-        else:
-            name = getattr(item, "model", None)
-            if name is not None:
-                names.append(str(name))
-    return names
-
-
-def _has_model(names: list[str], target: str) -> bool:
-    want = target.strip()
-    if not want:
-        return False
-    return want in names or f"{want}:latest" in names
 
 
 def _check_python() -> tuple[bool, str]:
@@ -62,20 +37,20 @@ def _check_ollama(
     except Exception as exc:
         return False, [f"[FAIL] Ollama unreachable: {exc}"]
 
-    names = _extract_model_names(listed)
+    names = extract_model_names(listed)
     model = str(getattr(config, "model", "") or "")
     embed_model = str(getattr(config, "embed_model", "") or "")
 
     lines = [f"[PASS] Ollama reachable ({len(names)} model(s) installed)"]
     ok = True
 
-    if _has_model(names, model):
+    if has_model(names, model):
         lines.append(f"[PASS] Chat model available: {model}")
     else:
         ok = False
         lines.append(f"[FAIL] Chat model missing: {model}")
 
-    if _has_model(names, embed_model):
+    if has_model(names, embed_model):
         lines.append(f"[PASS] Embed model available: {embed_model}")
     else:
         ok = False
@@ -156,30 +131,23 @@ def _check_ollama_gpu_and_env(
     ok = True
     fn = ps_fn or ollama.ps
     try:
-        ps = fn()
-        models = getattr(ps, "models", None)
-        if models is None and isinstance(ps, dict):
-            models = ps.get("models", [])
-        loaded = list(models or [])
+        loaded = extract_running_models(fn())
         if not loaded:
             lines.append("[WARN] Ollama is idle (no model loaded); run a prompt to verify 100% GPU")
         for m in loaded:
-            name = m.get("model") if isinstance(m, dict) else getattr(m, "model", "model")
-            size = int((m.get("size") if isinstance(m, dict) else getattr(m, "size", 0)) or 0)
-            vram = int((m.get("size_vram") if isinstance(m, dict) else getattr(m, "size_vram", 0)) or 0)
-            if "embed" in str(name).lower() and vram > 0:
+            if "embed" in m.model.lower() and m.size_vram > 0:
                 ok = False
                 lines.append(
-                    f"[FAIL] Embed model {name} is using {vram / 1e6:.0f} MB VRAM; fix: options={{'num_gpu': 0}}"
+                    f"[FAIL] Embed model {m.model} is using {m.size_vram / 1e6:.0f} MB VRAM; fix: options={{'num_gpu': 0}}"
                 )
-            elif size > 0 and vram < size:
+            elif m.size > 0 and m.size_vram < m.size:
                 ok = False
-                pct = int(round(100 * vram / size))
+                pct = int(round(100 * m.size_vram / m.size))
                 lines.append(
-                    f"[FAIL] {name} GPU split ({pct}% VRAM); fix: set num_ctx=8192 and restart Ollama"
+                    f"[FAIL] {m.model} GPU split ({pct}% VRAM); fix: set num_ctx=8192 and restart Ollama"
                 )
-            elif size > 0:
-                lines.append(f"[PASS] {name} running 100% GPU ({vram / 1e9:.1f} GB VRAM)")
+            elif m.size > 0:
+                lines.append(f"[PASS] {m.model} running 100% GPU ({m.size_vram / 1e9:.1f} GB VRAM)")
     except Exception:
         lines.append("[INFO] Ollama ps skipped (server idle or unreachable)")
 

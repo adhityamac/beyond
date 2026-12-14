@@ -12,31 +12,12 @@ from beyond.agent._helpers import parse_tool_call
 from beyond.agent.session import AgentSession
 from beyond.core.events import EventBus
 from beyond.core.types import LLMChunk, Message
+from beyond.ollama_probe import extract_capabilities, extract_model_names, has_model
 
 __all__ = ["BeyondBrain", "detect_capabilities", "pick_model"]
 
 DEFAULT_MODEL = "qwen35-abl-32k"
 MAX_TOOL_ROUNDS = 10
-
-
-def _extract_model_names(listed: Any) -> list[str]:
-    """Extract model name strings from an ollama.list() response or mock."""
-    models = getattr(listed, "models", None)
-    if models is None and isinstance(listed, dict):
-        models = listed.get("models", [])
-    if models is None:
-        models = listed or []
-    names: list[str] = []
-    for item in models:
-        if isinstance(item, str):
-            names.append(item)
-        elif isinstance(item, dict) and "model" in item:
-            names.append(str(item["model"]))
-        else:
-            name = getattr(item, "model", None)
-            if name is not None:
-                names.append(str(name))
-    return names
 
 
 def pick_model(
@@ -47,13 +28,13 @@ def pick_model(
     """Resolve an installed Ollama model, falling back to any Qwen 3.5 variant."""
     fn = list_fn or ollama.list
     try:
-        names = _extract_model_names(fn())
+        names = extract_model_names(fn())
     except ConnectionError as exc:
         raise SystemExit(
             "Could not connect to Ollama. Make sure Ollama is running (try `ollama serve`)."
         ) from exc
     want = configured_model.strip() or DEFAULT_MODEL
-    if want in names or f"{want}:latest" in names:
+    if has_model(names, want):
         return want
     if explicit:
         raise SystemExit(f"Model '{want}' not found. Installed: {names}")
@@ -74,13 +55,7 @@ def detect_capabilities(
     """Return (tools_enabled, think_off_supported) for the given Ollama model."""
     fn = show_fn or ollama.show
     try:
-        info = fn(model)
-        raw_caps = (
-            info.get("capabilities")
-            if isinstance(info, dict)
-            else getattr(info, "capabilities", None)
-        )
-        caps = list(raw_caps or [])
+        caps = extract_capabilities(fn(model))
     except Exception:
         caps = []
     if not caps:
