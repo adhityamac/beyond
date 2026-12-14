@@ -156,6 +156,7 @@ def test_doctor_fails_on_old_python(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         cfg,
         list_fn=lambda: {"models": [cfg.model, cfg.embed_model]},
         devices_fn=lambda: [{"name": "Mic", "max_input_channels": 1, "max_output_channels": 1}],
+        ps_fn=lambda: {"models": []},
     )
     assert ok is False
     assert "[FAIL] Python 3.11.9" in report
@@ -210,6 +211,7 @@ def test_doctor_fails_when_db_path_unwritable(tmp_path: Path) -> None:
         cfg,
         list_fn=lambda: {"models": [cfg.model, cfg.embed_model]},
         devices_fn=lambda: [{"name": "Mic", "max_input_channels": 1, "max_output_channels": 1}],
+        ps_fn=lambda: {"models": []},
     )
     assert ok is False
     assert "[FAIL] SQLite memory_db_path not writable" in report
@@ -226,6 +228,7 @@ def test_doctor_reports_optional_tts_and_vad_paths(tmp_path: Path) -> None:
         cfg,
         list_fn=lambda: {"models": [cfg.model, cfg.embed_model]},
         devices_fn=lambda: [{"name": "Mic", "max_input_channels": 1, "max_output_channels": 1}],
+        ps_fn=lambda: {"models": []},
     )
     assert ok is True
     assert "local_tts_model=" in report and "(missing)" in report

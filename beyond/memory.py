@@ -279,6 +279,10 @@ class MemoryStore:
         if k <= 0:
             return []
 
+        recent_check = self.list_all(limit=k + 1)
+        if len(recent_check) <= k:
+            return [item["fact"] for item in recent_check]
+
         results: list[str] = []
         seen: set[str] = set()
 
