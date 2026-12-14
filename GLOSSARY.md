@@ -67,3 +67,7 @@ _Avoid_: DND, silence
 **DND (Do Not Disturb)**:
 Suppressing proactive alerts and scheduled briefings while still allowing interactive voice and typed **Turns**.
 _Avoid_: Mic Mute, offline
+
+**UI Automation**:
+Accessibility-tree inspection (`tier=0`) and **Tier-2 Confirmation**-gated control interaction (`tier=2`) for Windows applications.
+_Avoid_: GUI macro, screen scraping
