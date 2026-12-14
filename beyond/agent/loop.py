@@ -18,6 +18,7 @@ from beyond.core.events import EventBus, TurnCompleted, TurnToken
 from beyond.core.policy import TaintSource
 from beyond.core.text import pop_sentences, visible_text
 from beyond.core.types import ToolCall, ToolResult
+from beyond.safety.injection import wrap_tool_output
 from beyond.tools.meta import ToolDispatcher, ToolMeta
 
 __all__ = ["AgentLoop", "TurnResult"]
@@ -262,7 +263,18 @@ class AgentLoop:
                         if on_confirm_required is not None:
                             on_confirm_required(tc.name, dict(tc.arguments), result.output)
 
-                    history.append({"role": "tool", "tool_name": tc.name, "content": result.output})
+                    is_untrusted = taint != TaintSource.NONE
+                    tool_content = (
+                        wrap_tool_output(
+                            tc.name,
+                            result.output,
+                            success=result.ok,
+                            untrusted=True,
+                        )
+                        if is_untrusted
+                        else result.output
+                    )
+                    history.append({"role": "tool", "tool_name": tc.name, "content": tool_content})
 
             return self._finish(
                 user_text=user_text,
