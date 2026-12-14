@@ -563,9 +563,11 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
     assert captured_tool_kw["proactive_tools"] == ("set_dnd",)
     assert captured_tool_kw["knowledge_tools"] == ("search_notes",)
     assert callable(captured_tool_kw["say_fn"])
-    assert captured_brain_kw["on_state"] == pill.set_state
-    assert captured_speech_kw["on_state"] == pill.set_state
-    assert captured_proactive_kw["on_state"] == pill.set_state
+    assert callable(captured_brain_kw["on_state"])
+    assert captured_speech_kw["on_state"] is captured_brain_kw["on_state"]
+    assert captured_proactive_kw["on_state"] is captured_brain_kw["on_state"]
+    captured_brain_kw["on_state"]("listening")
+    assert pill.states[-1] == "listening"
     assert callable(captured_proactive_kw["on_alert"])
     assert callable(captured_proactive_kw["timers_fn"])
     assert captured_proactive_kw["low_battery_threshold"] == 20
@@ -679,8 +681,9 @@ def test_main_no_pill_flag_skips_status_pill(
     rc = app_mod.main(["--no-pill"])
 
     assert rc == 0
-    assert captured_brain_kw["on_state"] is None
-    assert captured_speech_kw["on_state"] is None
+    assert callable(captured_brain_kw["on_state"])
+    assert captured_speech_kw["on_state"] is captured_brain_kw["on_state"]
+    captured_brain_kw["on_state"]("listening")
 
 
 def test_main_loads_mcp_tools_and_closes_clients_in_finally(
