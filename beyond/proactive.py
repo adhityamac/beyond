@@ -41,6 +41,13 @@ def _normalize_hhmm(raw: str) -> str:
     return f"{hour:02d}:{minute:02d}"
 
 
+def _parse_hhmm(raw: str) -> datetime.time:
+    """Parse a normalized ``HH:MM`` string into a ``datetime.time``."""
+    normalized = _normalize_hhmm(raw)
+    hour_str, minute_str = normalized.split(":")
+    return datetime.time(int(hour_str), int(minute_str))
+
+
 def _is_pid_running(pid: int) -> bool:
     """Return True if ``pid`` refers to a live, non-zombie process."""
     if not psutil.pid_exists(pid):
@@ -72,6 +79,8 @@ class ProactiveEngine:
         poll_interval: float = 15.0,
         cooldown_seconds: float = 900.0,
         now_fn: Callable[[], datetime.datetime] | None = None,
+        quiet_hours: tuple[str, str] | None = None,
+        fullscreen_fn: Callable[[], bool] | None = None,
     ) -> None:
         self._on_alert = on_alert
         self._on_state = on_state
@@ -84,6 +93,16 @@ class ProactiveEngine:
         self._poll_interval = max(0.05, float(poll_interval))
         self._cooldown_seconds = max(0.0, float(cooldown_seconds))
         self._now_fn = now_fn or datetime.datetime.now
+        if quiet_hours is not None:
+            if len(quiet_hours) != 2:
+                raise ValueError("quiet_hours must be a (start, end) tuple of HH:MM strings.")
+            self._quiet_hours: tuple[datetime.time, datetime.time] | None = (
+                _parse_hhmm(quiet_hours[0]),
+                _parse_hhmm(quiet_hours[1]),
+            )
+        else:
+            self._quiet_hours = None
+        self._fullscreen_fn = fullscreen_fn
 
         self._lock = threading.RLock()
         self._dnd = False
@@ -101,6 +120,31 @@ class ProactiveEngine:
         """Whether Do Not Disturb mode is currently enabled."""
         with self._lock:
             return self._dnd
+
+    def is_quiet_hours(self, now: datetime.datetime | None = None) -> bool:
+        """Return True if ``now`` falls within configured quiet hours."""
+        if self._quiet_hours is None:
+            return False
+        current = (now if now is not None else self._now_fn()).time()
+        start, end = self._quiet_hours
+        if start <= end:
+            return start <= current < end
+        return current >= start or current < end
+
+    def should_suppress_alert(self, now: datetime.datetime | None = None) -> bool:
+        """Return True if alerts should be suppressed due to DND, quiet hours, or fullscreen."""
+        with self._lock:
+            if self._dnd:
+                return True
+        if self.is_quiet_hours(now):
+            return True
+        if self._fullscreen_fn is not None:
+            try:
+                if bool(self._fullscreen_fn()):
+                    return True
+            except Exception:
+                logger.exception("fullscreen_fn raised an error")
+        return False
 
     def set_dnd(self, enabled: bool) -> str:
         """Enable or disable Do Not Disturb mode and emit ``dnd``/``idle`` state."""
@@ -197,9 +241,9 @@ class ProactiveEngine:
         """
         now = self._now_fn()
         metrics = self._safe_metrics()
+        suppressed = self.should_suppress_alert(now)
 
         with self._lock:
-            dnd_active = self._dnd
             watched_snapshot = {k: set(v) for k, v in self._watched_processes.items()}
 
         new_alerts: list[str] = []
@@ -225,11 +269,11 @@ class ProactiveEngine:
                 if self._sent_briefings.get(hhmm) != today:
                     self._sent_briefings[hhmm] = today
                     should_brief = True
-            if should_brief and not dnd_active:
+            if should_brief and not suppressed:
                 new_alerts.append(self.build_briefing())
 
         # 3. Low battery (only when unplugged) & High RAM with cooldowns
-        if not dnd_active:
+        if not suppressed:
             battery = metrics.get("battery_percent")
             plugged = metrics.get("battery_plugged")
             if (
@@ -249,7 +293,7 @@ class ProactiveEngine:
                         self._last_ram_alert = now
                         new_alerts.append(f"Warning: memory usage is high at {float(ram):.0f}%.")
 
-        if dnd_active:
+        if suppressed:
             with self._lock:
                 self._pending_alerts.clear()
             return []

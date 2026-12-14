@@ -357,3 +357,127 @@ def test_make_proactive_tools() -> None:
 
     with patch("beyond.proactive.psutil.process_iter", return_value=[]):
         assert "no running process" in watch_process("nonexistent_proc").lower()
+
+
+def test_same_day_quiet_hours_and_explicit_briefing() -> None:
+    alerts: list[str] = []
+    clock = _Clock(datetime.datetime(2026, 6, 1, 8, 59, 0))
+    engine = ProactiveEngine(
+        on_alert=alerts.append,
+        metrics_fn=lambda: {
+            "cpu_percent": 15.0,
+            "ram_percent": 95.0,
+            "battery_percent": 80.0,
+            "battery_plugged": True,
+        },
+        briefing_times=("10:00",),
+        quiet_hours=("09:00", "12:00"),
+        cooldown_seconds=0.0,
+        now_fn=clock,
+    )
+
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 1, 8, 59, 0)) is False
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 1, 9, 0, 0)) is True
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 1, 10, 30, 0)) is True
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 1, 11, 59, 59)) is True
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 1, 12, 0, 0)) is False
+
+    # 08:59 -> not quiet, alert fires
+    assert len(engine.check_once()) == 1
+    assert len(alerts) == 1
+
+    # 10:00 -> quiet hours suppress both high RAM alert and scheduled briefing
+    clock.now = datetime.datetime(2026, 6, 1, 10, 0, 0)
+    assert engine.should_suppress_alert() is True
+    assert engine.check_once() == []
+    assert len(alerts) == 1
+
+    # Explicit briefing_now() still works during quiet hours
+    _, _, briefing_now = make_proactive_tools(engine)
+    explicit = briefing_now()
+    assert "It is 10:00." in explicit
+
+    # 12:00 -> quiet hours ended, RAM alert fires, missed 10:00 briefing does not replay
+    clock.now = datetime.datetime(2026, 6, 1, 12, 0, 0)
+    assert engine.should_suppress_alert() is False
+    dispatched = engine.check_once()
+    assert len(dispatched) == 1
+    assert "memory usage is high" in dispatched[0].lower()
+
+
+def test_overnight_quiet_hours() -> None:
+    alerts: list[str] = []
+    clock = _Clock(datetime.datetime(2026, 6, 1, 22, 59, 0))
+    engine = ProactiveEngine(
+        on_alert=alerts.append,
+        metrics_fn=lambda: {
+            "cpu_percent": 15.0,
+            "ram_percent": 95.0,
+            "battery_percent": 80.0,
+            "battery_plugged": True,
+        },
+        quiet_hours=("23:00", "07:00"),
+        cooldown_seconds=0.0,
+        now_fn=clock,
+    )
+
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 1, 22, 59, 0)) is False
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 1, 23, 0, 0)) is True
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 1, 23, 45, 0)) is True
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 2, 0, 0, 0)) is True
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 2, 6, 59, 59)) is True
+    assert engine.is_quiet_hours(datetime.datetime(2026, 6, 2, 7, 0, 0)) is False
+
+    # 23:30 -> suppressed
+    clock.now = datetime.datetime(2026, 6, 1, 23, 30, 0)
+    assert engine.check_once() == []
+
+    # 03:00 -> suppressed
+    clock.now = datetime.datetime(2026, 6, 2, 3, 0, 0)
+    assert engine.check_once() == []
+
+    # 07:00 -> allowed
+    clock.now = datetime.datetime(2026, 6, 2, 7, 0, 0)
+    dispatched = engine.check_once()
+    assert len(dispatched) == 1
+    assert len(alerts) == 1
+
+
+def test_fullscreen_suppression() -> None:
+    alerts: list[str] = []
+    fullscreen = True
+    clock = _Clock(datetime.datetime(2026, 6, 1, 14, 0, 0))
+    engine = ProactiveEngine(
+        on_alert=alerts.append,
+        metrics_fn=lambda: {
+            "cpu_percent": 10.0,
+            "ram_percent": 94.0,
+            "battery_percent": 80.0,
+            "battery_plugged": True,
+        },
+        briefing_times=("14:00",),
+        fullscreen_fn=lambda: fullscreen,
+        now_fn=clock,
+    )
+
+    assert engine.should_suppress_alert() is True
+    assert engine.check_once() == []
+    assert alerts == []
+
+    # Explicit briefing_now() still works while fullscreen
+    _, _, briefing_now = make_proactive_tools(engine)
+    assert "It is 14:00." in briefing_now()
+
+    # Exit fullscreen -> alert fires
+    fullscreen = False
+    assert engine.should_suppress_alert() is False
+    dispatched = engine.check_once()
+    assert len(dispatched) == 1
+    assert "memory usage is high" in dispatched[0].lower()
+
+    # Faulty fullscreen_fn fails open (does not crash)
+    def _boom() -> bool:
+        raise RuntimeError("boom")
+
+    faulty_engine = ProactiveEngine(metrics_fn=_ok_metrics, fullscreen_fn=_boom)
+    assert faulty_engine.should_suppress_alert() is False
