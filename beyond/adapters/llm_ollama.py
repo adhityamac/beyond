@@ -2,13 +2,51 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+import json
 from typing import Any
 
 import ollama
 
-from beyond.brain import _extract_chunk_fields, _parse_tool_call
 from beyond.core.types import LLMChunk, Message, ToolCall, ToolSpec
+
+
+def _extract_chunk_fields(chunk: Any) -> tuple[str, list[Any]]:
+    """Extract (content, tool_calls) from an Ollama stream chunk or mock."""
+    msg = chunk.get("message") if isinstance(chunk, dict) else getattr(chunk, "message", None)
+    if msg is None:
+        return "", []
+    if isinstance(msg, dict):
+        content = msg.get("content") or ""
+        tool_calls = list(msg.get("tool_calls") or [])
+    else:
+        content = getattr(msg, "content", None) or ""
+        tool_calls = list(getattr(msg, "tool_calls", None) or [])
+    return str(content), tool_calls
+
+
+def _parse_tool_call(call: Any) -> tuple[str, dict[str, Any]]:
+    """Normalize an Ollama tool call object or dict into (function_name, arguments_dict)."""
+    if isinstance(call, dict):
+        fn_obj = call.get("function") or {}
+        name = str(fn_obj.get("name", ""))
+        raw_args = fn_obj.get("arguments")
+    else:
+        fn_obj = getattr(call, "function", None)
+        name = str(getattr(fn_obj, "name", "") if fn_obj is not None else "")
+        raw_args = getattr(fn_obj, "arguments", None) if fn_obj is not None else None
+
+    if isinstance(raw_args, str):
+        try:
+            parsed = json.loads(raw_args)
+            args = parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            args = {}
+    elif isinstance(raw_args, Mapping):
+        args = dict(raw_args)
+    else:
+        args = {}
+    return name, args
 
 
 def _serialize_message(msg: Message) -> dict[str, Any]:

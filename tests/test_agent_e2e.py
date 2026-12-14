@@ -280,3 +280,4 @@ def test_10_tool_timeout_graceful_observation_and_recovery() -> None:
     assert res.tool_results[0].ok is False
     assert "timed out" in res.tool_results[0].output
     assert "timed out" in llm.calls[1][-1]["content"]
+

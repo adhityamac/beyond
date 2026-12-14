@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from beyond.brain import BeyondBrain  # noqa: E402
-from beyond.core.types import LLMChunk, Message, ToolCall, ToolSpec  # noqa: E402
+from beyond.agent.session import AgentSession  # noqa: E402
+from beyond.core.types import LLMChunk, ToolCall  # noqa: E402
 from beyond.ports import Embedder, LLM, Net, STT, TTS  # noqa: E402
 from tests.fakes import FakeEmbedder, FakeLLM, FakeNet, FakeSTT, FakeTTS  # noqa: E402
 
@@ -100,7 +100,7 @@ def test_fakes_satisfy_port_protocols() -> None:
 
 
 def test_headless_turn_stt_tool_call_to_spoken_confirmation() -> None:
-    """Verify full headless turn: FakeSTT -> BeyondBrain -> open_app tool -> FakeTTS."""
+    """Verify full headless turn: FakeSTT -> AgentSession(AgentLoop + FakeLLM) -> open_app tool -> FakeTTS."""
     stt = FakeSTT(["Open Notepad."])
     tts = FakeTTS()
     speaker = _FakeSpeaker(tts)
@@ -134,12 +134,12 @@ def test_headless_turn_stt_tool_call_to_spoken_confirmation() -> None:
         max_history=20,
         top_k_memories=6,
     )
-    brain = BeyondBrain(
+    brain = AgentSession(
+        llm=llm,
         config=config,
         memory=_FakeMemory(),
         speaker=speaker,
         tools={"open_app": open_app},
-        chat_fn=_make_llm_chat_fn(llm),
         on_state=states.append,
     )
 

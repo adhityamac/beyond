@@ -269,7 +269,7 @@ def test_main_text_mode_wires_subsystems_and_cleans_up(
     monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
     monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ("pro_tool",))
     monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {"t": lambda: "x"})
-    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "AgentSession", FakeBrain)
     monkeypatch.setattr(app_mod, "SpeechInput", FailSpeechInput)
     monkeypatch.setattr(
         app_mod.keyboard, "add_hotkey", lambda key, cb: hotkeys.append((key, cb))
@@ -414,7 +414,7 @@ def test_main_voice_mode_and_timer_callback_cleanup_on_error(
     monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
     monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
     monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
-    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "AgentSession", FakeBrain)
     monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
     monkeypatch.setattr(app_mod, "StatusPill", None)
     monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
@@ -549,7 +549,7 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
     monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ("set_dnd",))
     monkeypatch.setattr(app_mod, "StatusPill", FakeStatusPill)
     monkeypatch.setattr(app_mod, "build_tool_registry", fake_build_tool_registry)
-    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "AgentSession", FakeBrain)
     monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
     monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
 
@@ -677,7 +677,7 @@ def test_main_no_pill_flag_skips_status_pill(
     monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
     monkeypatch.setattr(app_mod, "StatusPill", FailStatusPill)
     monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
-    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "AgentSession", FakeBrain)
     monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
     monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
 
@@ -802,7 +802,7 @@ def test_main_loads_mcp_tools_and_closes_clients_in_finally(
     monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
     monkeypatch.setattr(app_mod, "load_mcp_tools", fake_load_mcp_tools)
     monkeypatch.setattr(app_mod, "build_tool_registry", fake_build_tool_registry)
-    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "AgentSession", FakeBrain)
     monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
     monkeypatch.setattr(builtins, "input", lambda prompt="": (_ for _ in ()).throw(EOFError))
 
@@ -914,7 +914,7 @@ def test_main_passes_phase9_tts_and_vad_kwargs_with_compatibility(
     monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
     monkeypatch.setattr(app_mod, "StatusPill", None)
     monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
-    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "AgentSession", FakeBrain)
     monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
     monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
 
@@ -1172,7 +1172,7 @@ def test_main_wires_logging_and_tray_callbacks_and_respects_no_tray(
     monkeypatch.setattr(app_mod, "StatusPill", FakeStatusPill)
     monkeypatch.setattr(app_mod, "TrayController", FakeTrayController)
     monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
-    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "AgentSession", FakeBrain)
     monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
     monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
 
@@ -1305,7 +1305,7 @@ def test_ctrl_c_shutdown_saves_session_without_blocking_on_embed(
     monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
     monkeypatch.setattr(app_mod, "StatusPill", lambda **kw: None)
     monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
-    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "AgentSession", FakeBrain)
     monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
     monkeypatch.setattr(builtins, "input", fake_input)
 

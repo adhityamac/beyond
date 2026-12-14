@@ -244,9 +244,9 @@ def test_think_runs_tools_and_catches_tool_exceptions() -> None:
     assert speaker.spoken == ["Checking now.", "All done."]
     tool_msgs = [m for m in seen_messages[1] if m["role"] == "tool"]
     assert [m["content"] for m in tool_msgs] == [
-        "Tool error: bad foo",
+        "Tool 'broken_tool' failed: bad foo",
         "sum=3",
-        "Unknown tool missing_tool.",
+        "Unknown tool: missing_tool",
     ]
 
 
@@ -254,13 +254,13 @@ def test_think_caps_tool_rounds_at_four() -> None:
     speaker = FakeSpeaker()
     rounds = 0
 
-    def noop() -> str:
-        return "ok"
+    def noop(step: int = 0) -> str:
+        return f"ok-{step}"
 
     def chat_fn(**kwargs: object):
         nonlocal rounds
         rounds += 1
-        return iter([_chunk(f"Step {rounds}. ", tool_calls=[_tool_call("noop", {})])])
+        return iter([_chunk(f"Step {rounds}. ", tool_calls=[_tool_call("noop", {"step": rounds})])])
 
     brain = BeyondBrain(
         _make_config(),
@@ -420,13 +420,13 @@ def test_think_defaults_max_tool_rounds_to_ten_and_reads_config() -> None:
     speaker = FakeSpeaker()
     rounds = 0
 
-    def noop() -> str:
-        return "ok"
+    def noop(step: int = 0) -> str:
+        return f"ok-{step}"
 
     def chat_fn(**kwargs: object):
         nonlocal rounds
         rounds += 1
-        return iter([_chunk(f"Step {rounds}. ", tool_calls=[_tool_call("noop", {})])])
+        return iter([_chunk(f"Step {rounds}. ", tool_calls=[_tool_call("noop", {"step": rounds})])])
 
     brain_default = BeyondBrain(
         _make_config(), FakeMemory(), speaker, tools={"noop": noop}, chat_fn=chat_fn

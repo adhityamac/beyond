@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
-import json
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from beyond.core.events import EventBus, TurnCompleted
+from beyond.agent._helpers import (
+    interpret_guard_verdict,
+    last_user_text,
+    parse_llm_response,
+    to_core_messages,
+    tool_meta_map,
+)
+from beyond.core.events import EventBus, TurnCompleted, TurnToken
 from beyond.core.policy import TaintSource
-from beyond.core.types import Message, ToolCall, ToolResult, ToolSpec
-from beyond.tools.meta import ToolDispatcher, ToolMeta, get_tool_meta
+from beyond.core.text import pop_sentences, visible_text
+from beyond.core.types import ToolCall, ToolResult
+from beyond.tools.meta import ToolDispatcher, ToolMeta
 
 __all__ = ["AgentLoop", "TurnResult"]
 
@@ -29,96 +36,6 @@ class TurnResult:
     aborted_reason: str | None = None
 
 
-def _parse_tool_call(raw: Any) -> ToolCall:
-    """Normalize a raw dict, object, or ToolCall into a :class:`ToolCall`."""
-    if isinstance(raw, ToolCall):
-        return raw
-    if isinstance(raw, Mapping):
-        fn = raw.get("function") if isinstance(raw.get("function"), Mapping) else raw
-        name = str(fn.get("name", ""))
-        args = fn.get("arguments", fn.get("args", {}))
-        call_id = str(raw.get("id", raw.get("call_id", "")) or "")
-    else:
-        fn = getattr(raw, "function", raw)
-        name = str(getattr(fn, "name", "") or "")
-        args = getattr(fn, "arguments", getattr(fn, "args", {}))
-        call_id = str(getattr(raw, "id", getattr(raw, "call_id", "")) or "")
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except json.JSONDecodeError:
-            args = {}
-    return ToolCall(name=name, arguments=dict(args) if isinstance(args, Mapping) else {}, call_id=call_id)
-
-
-def _parse_llm_response(raw: Any) -> tuple[str, tuple[ToolCall, ...]]:
-    """Extract ``(text, tool_calls)`` from an LLM response or chunk stream."""
-    if raw is None:
-        return "", ()
-    if isinstance(raw, str):
-        return raw, ()
-    if isinstance(raw, Mapping):
-        msg = raw.get("message") if isinstance(raw.get("message"), Mapping) else raw
-        text = str(msg.get("content", msg.get("text", "")) or "")
-        return text, tuple(_parse_tool_call(tc) for tc in (msg.get("tool_calls") or ()))
-    msg = getattr(raw, "message", None)
-    if msg is not None:
-        return _parse_llm_response(msg)
-    if any(hasattr(raw, attr) for attr in ("content", "text", "tool_calls")):
-        text = str(getattr(raw, "content", getattr(raw, "text", "")) or "")
-        return text, tuple(_parse_tool_call(tc) for tc in (getattr(raw, "tool_calls", None) or ()))
-    parts: list[str] = []
-    calls: list[ToolCall] = []
-    for chunk in raw:
-        chunk_text, chunk_calls = _parse_llm_response(chunk)
-        if chunk_text:
-            parts.append(chunk_text)
-        calls.extend(chunk_calls)
-    return "".join(parts), tuple(calls)
-
-
-def _interpret_guard_verdict(verdict: Any, default_reason: str) -> tuple[bool, str]:
-    """Normalize a duck-typed guard verdict into ``(allowed, reason)``."""
-    if verdict is None or verdict is True:
-        return True, ""
-    if verdict is False:
-        return False, default_reason
-    if isinstance(verdict, str):
-        return (True, "") if verdict.strip().lower() in ("", "allow", "ok") else (False, verdict)
-    if isinstance(verdict, tuple) and len(verdict) >= 1:
-        allowed = bool(verdict[0])
-        reason = str(verdict[1]) if len(verdict) > 1 and verdict[1] else default_reason
-        return allowed, "" if allowed else reason
-    for attr in ("allowed", "ok"):
-        if hasattr(verdict, attr):
-            allowed = bool(getattr(verdict, attr))
-            reason = str(getattr(verdict, "reason", "") or default_reason)
-            return allowed, "" if allowed else reason
-    return bool(verdict), "" if verdict else default_reason
-
-
-def _last_user_text(messages: Sequence[Mapping[str, Any]]) -> str:
-    """Return the most recent user message content, or ``""``."""
-    for msg in reversed(messages):
-        if msg.get("role") == "user":
-            return str(msg.get("content", "") or "")
-    return ""
-
-
-def _tool_meta_map(tools: Sequence[Callable[..., Any]], dispatcher: ToolDispatcher) -> dict[str, ToolMeta]:
-    """Build a mapping from tool name to :class:`ToolMeta`."""
-    metas: dict[str, ToolMeta] = {}
-    registered = getattr(dispatcher, "_tools", None)
-    if isinstance(registered, Mapping):
-        for name, fn in registered.items():
-            if (meta := get_tool_meta(fn)) is not None:
-                metas[str(name)] = meta
-    for fn in tools:
-        if (meta := get_tool_meta(fn)) is not None:
-            metas[meta.name] = meta
-    return metas
-
-
 class AgentLoop:
     """Bounded Plan -> Act -> Observe -> Verify loop over an LLM and ToolDispatcher."""
 
@@ -130,39 +47,91 @@ class AgentLoop:
         bus: EventBus | None = None,
         *,
         max_rounds: int = _DEFAULT_MAX_ROUNDS,
+        on_sentence: Callable[[str], Any] | None = None,
+        is_interrupted: Callable[[], bool] | None = None,
+        on_state: Callable[[str], None] | None = None,
+        think: bool = False,
     ) -> None:
         self._llm = llm
         self._dispatcher = dispatcher
         self._guard = guard
         self._bus = bus
         self._max_rounds = max(1, int(max_rounds))
+        self._on_sentence = on_sentence
+        self._is_interrupted = is_interrupted
+        self._on_state = on_state
+        self._think = think
 
-    def _call_llm(self, history: list[dict[str, Any]], tools: Sequence[Callable[..., Any]]) -> tuple[str, tuple[ToolCall, ...]]:
+    def _emit_state(self, state: str, last_state: list[str | None]) -> None:
+        if self._on_state is None or last_state[0] == state:
+            return
+        last_state[0] = state
+        try:
+            self._on_state(state)
+        except Exception:
+            pass
+
+    def _emit_sentences(
+        self,
+        sentences: Sequence[str],
+        on_sentence: Callable[[str], Any] | None,
+        is_interrupted: Callable[[], bool] | None,
+        last_state: list[str | None],
+    ) -> None:
+        if on_sentence is None:
+            return
+        for sentence in sentences:
+            if is_interrupted is not None and is_interrupted():
+                break
+            self._emit_state("speaking", last_state)
+            on_sentence(sentence)
+
+    def _call_llm(
+        self,
+        history: list[dict[str, Any]],
+        tools: Sequence[Callable[..., Any]],
+        *,
+        on_sentence: Callable[[str], Any] | None,
+        is_interrupted: Callable[[], bool] | None,
+        last_state: list[str | None],
+    ) -> tuple[str, tuple[ToolCall, ...]]:
         """Invoke the configured LLM using ``.chat``, callable, or ``.stream``."""
         tool_list = list(tools)
         chat_fn = getattr(self._llm, "chat", None)
-        if callable(chat_fn):
-            return _parse_llm_response(chat_fn(history, tools=tool_list))
-        if callable(self._llm):
-            return _parse_llm_response(self._llm(history, tools=tool_list))
+        if callable(chat_fn) or callable(self._llm):
+            raw = chat_fn(history, tools=tool_list) if callable(chat_fn) else self._llm(history, tools=tool_list)
+            text, calls = parse_llm_response(raw)
+            vis = visible_text(text)
+            if vis:
+                self._emit_sentences(pop_sentences(vis, final=True)[0], on_sentence, is_interrupted, last_state)
+            return vis, calls
+
         stream_fn = getattr(self._llm, "stream", None)
-        if callable(stream_fn):
-            core_msgs = [
-                Message(role=str(m.get("role", "")), content=str(m.get("content", "")), tool_name=str(m.get("tool_name", "")))
-                for m in history
-            ]
-            specs = [
-                ToolSpec(
-                    name=meta.name if (meta := get_tool_meta(fn)) else getattr(fn, "__name__", "tool"),
-                    description=getattr(fn, "__doc__", "") or "",
-                    tier=str(meta.tier) if meta else "0",
-                    group=meta.group if meta else "general",
-                    timeout_s=meta.timeout if meta else 10.0,
-                )
-                for fn in tool_list
-            ]
-            return _parse_llm_response(stream_fn(core_msgs, tools=specs or None))
-        raise TypeError("llm must be callable or provide .chat() / .stream()")
+        if not callable(stream_fn):
+            raise TypeError("llm must be callable or provide .chat() / .stream()")
+
+        buf, done_upto, streamed_upto = "", 0, 0
+        calls: list[ToolCall] = []
+        for chunk in stream_fn(to_core_messages(history), tools=tool_list or None, think=self._think):
+            if is_interrupted is not None and is_interrupted():
+                break
+            chunk_text, chunk_calls = parse_llm_response(chunk)
+            if chunk_text:
+                buf += chunk_text
+                vis = visible_text(buf)
+                if self._bus is not None and len(vis) > streamed_upto:
+                    self._bus.publish(TurnToken(text=vis[streamed_upto:], role="assistant", done=False))
+                    streamed_upto = len(vis)
+                if on_sentence is not None:
+                    sents, rest = pop_sentences(vis[done_upto:])
+                    self._emit_sentences(sents, on_sentence, is_interrupted, last_state)
+                    done_upto = len(vis) - len(rest)
+            if chunk_calls:
+                calls.extend(chunk_calls)
+        vis = visible_text(buf)
+        if on_sentence is not None and not (is_interrupted is not None and is_interrupted()):
+            self._emit_sentences(pop_sentences(vis[done_upto:], final=True)[0], on_sentence, is_interrupted, last_state)
+        return vis, tuple(calls)
 
     def _update_taint(self, current: TaintSource, meta: ToolMeta | None, result: ToolResult) -> TaintSource:
         """Escalate turn taint when an executed tool is untrusted or in web/mcp."""
@@ -213,51 +182,33 @@ class AgentLoop:
         tools: Sequence[Callable[..., Any]] = (),
         *,
         confirmed: bool = False,
+        on_sentence: Callable[[str], Any] | None = None,
+        is_interrupted: Callable[[], bool] | None = None,
+        abort_on_confirm: bool = True,
+        on_confirm_required: Callable[[str, dict[str, Any], str], None] | None = None,
     ) -> TurnResult:
         """Execute a single user turn through Plan -> Act -> Observe -> Verify."""
         started = time.monotonic()
         history = [dict(m) for m in messages]
-        user_text = _last_user_text(history)
-        meta_map = _tool_meta_map(tools, self._dispatcher)
+        user_text = last_user_text(history)
+        meta_map = tool_meta_map(tools, self._dispatcher)
         tool_results: list[ToolResult] = []
+        reply_parts: list[str] = []
         taint = TaintSource.NONE
         rounds = 0
+        sent_cb = on_sentence or self._on_sentence
+        int_cb = is_interrupted or self._is_interrupted
+        last_state: list[str | None] = [None]
 
         if self._guard is not None and hasattr(self._guard, "begin_turn"):
             self._guard.begin_turn()
 
-        for round_idx in range(self._max_rounds):
-            # Plan: verify round budget before querying the model.
-            if self._guard is not None and hasattr(self._guard, "check_round"):
-                allowed, reason = _interpret_guard_verdict(
-                    self._guard.check_round(round_idx), f"Guard aborted at round {round_idx}."
-                )
-                if not allowed:
-                    return self._finish(
-                        user_text=user_text, text=reason, tool_results=tool_results,
-                        rounds=rounds, taint=taint, started=started, aborted_reason=reason,
-                    )
-
-            rounds += 1
-            text, tool_calls = self._call_llm(history, tools)
-            if not tool_calls:
-                return self._finish(
-                    user_text=user_text, text=text, tool_results=tool_results,
-                    rounds=rounds, taint=taint, started=started,
-                )
-
-            history.append({
-                "role": "assistant",
-                "content": text,
-                "tool_calls": [{"name": tc.name, "arguments": dict(tc.arguments)} for tc in tool_calls],
-            })
-
-            # Act -> Observe -> Verify for each requested tool call.
-            for tc in tool_calls:
-                if self._guard is not None and hasattr(self._guard, "check_tool_call"):
-                    allowed, reason = _interpret_guard_verdict(
-                        self._guard.check_tool_call(tc.name, tc.arguments),
-                        f"Guard blocked tool call '{tc.name}'.",
+        try:
+            for round_idx in range(self._max_rounds):
+                self._emit_state("thinking", last_state)
+                if self._guard is not None and hasattr(self._guard, "check_round"):
+                    allowed, reason = interpret_guard_verdict(
+                        self._guard.check_round(round_idx), f"Guard aborted at round {round_idx}."
                     )
                     if not allowed:
                         return self._finish(
@@ -265,24 +216,62 @@ class AgentLoop:
                             rounds=rounds, taint=taint, started=started, aborted_reason=reason,
                         )
 
-                result = self._dispatcher.dispatch(tc.name, tc.arguments, taint=taint, confirmed=confirmed)
-                tool_results.append(result)
-                taint = self._update_taint(taint, meta_map.get(tc.name), result)
-
-                if not result.ok and result.output.startswith("CONFIRM_REQUIRED:"):
+                rounds += 1
+                text, tool_calls = self._call_llm(
+                    history, tools, on_sentence=sent_cb, is_interrupted=int_cb, last_state=last_state
+                )
+                if text.strip():
+                    reply_parts.append(text.strip())
+                if not tool_calls or (int_cb is not None and int_cb()):
+                    combined = " ".join(reply_parts) if reply_parts else text
                     return self._finish(
-                        user_text=user_text, text=result.output, tool_results=tool_results,
-                        rounds=rounds, taint=taint, started=started, aborted_reason="confirm_required",
+                        user_text=user_text, text=combined, tool_results=tool_results,
+                        rounds=rounds, taint=taint, started=started,
                     )
 
-                history.append({"role": "tool", "tool_name": tc.name, "content": result.output})
+                history.append({
+                    "role": "assistant",
+                    "content": text,
+                    "tool_calls": [{"name": tc.name, "arguments": dict(tc.arguments)} for tc in tool_calls],
+                })
 
-        return self._finish(
-            user_text=user_text,
-            text=f"Aborted after reaching max rounds ({self._max_rounds}).",
-            tool_results=tool_results,
-            rounds=rounds,
-            taint=taint,
-            started=started,
-            aborted_reason="max_rounds",
-        )
+                for tc in tool_calls:
+                    if int_cb is not None and int_cb():
+                        break
+                    if self._guard is not None and hasattr(self._guard, "check_tool_call"):
+                        allowed, reason = interpret_guard_verdict(
+                            self._guard.check_tool_call(tc.name, tc.arguments),
+                            f"Guard blocked tool call '{tc.name}'.",
+                        )
+                        if not allowed:
+                            return self._finish(
+                                user_text=user_text, text=reason, tool_results=tool_results,
+                                rounds=rounds, taint=taint, started=started, aborted_reason=reason,
+                            )
+
+                    result = self._dispatcher.dispatch(tc.name, tc.arguments, taint=taint, confirmed=confirmed)
+                    tool_results.append(result)
+                    taint = self._update_taint(taint, meta_map.get(tc.name), result)
+
+                    if not result.ok and result.output.startswith("CONFIRM_REQUIRED:"):
+                        if abort_on_confirm:
+                            return self._finish(
+                                user_text=user_text, text=result.output, tool_results=tool_results,
+                                rounds=rounds, taint=taint, started=started, aborted_reason="confirm_required",
+                            )
+                        if on_confirm_required is not None:
+                            on_confirm_required(tc.name, dict(tc.arguments), result.output)
+
+                    history.append({"role": "tool", "tool_name": tc.name, "content": result.output})
+
+            return self._finish(
+                user_text=user_text,
+                text=" ".join(reply_parts) if reply_parts else f"Aborted after reaching max rounds ({self._max_rounds}).",
+                tool_results=tool_results,
+                rounds=rounds,
+                taint=taint,
+                started=started,
+                aborted_reason="max_rounds",
+            )
+        finally:
+            self._emit_state("idle", last_state)
