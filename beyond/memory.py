@@ -16,7 +16,7 @@ import httpx
 import numpy as np
 import ollama
 
-from beyond.safety.audit import sanitize_args, scrub_secrets
+from beyond.safety.redact import redact_text, sanitize_args, scrub_secrets
 from beyond.tools.meta import tool
 
 _DEFAULT_OLLAMA_EMBED = ollama.embed
@@ -225,7 +225,7 @@ class MemoryStore:
         if not isinstance(fact, str) or not fact.strip():
             raise ValueError("'fact' must be a non-empty string.")
 
-        clean_fact = fact.strip()
+        clean_fact = redact_text(fact.strip())
         clean_category = (category or "general").strip() or "general"
         vec, blob = self._safe_embed(clean_fact)
 

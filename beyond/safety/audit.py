@@ -2,90 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime, timezone
-import json
 from pathlib import Path
-import re
 import sqlite3
 import threading
 from typing import Any
 
+from beyond.safety.redact import (
+    REDACTED_VALUE,
+    redact_value,
+    sanitize_args,
+    scrub_secrets,
+)
+
 __all__ = ["AuditLogger", "REDACTED_VALUE", "sanitize_args", "scrub_secrets"]
-
-REDACTED_VALUE = "[REDACTED]"
-_SENSITIVE_KEYS = frozenset(
-    {
-        "password",
-        "passwd",
-        "token",
-        "secret",
-        "api_key",
-        "apikey",
-        "otp",
-        "pin",
-        "passcode",
-        "auth",
-        "authorization",
-        "bearer",
-        "private_key",
-        "access_token",
-        "refresh_token",
-    }
-)
-
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
-    re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"),
-    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{12,}"),
-    re.compile(
-        r"(?i)\b(api[_-]?key|token|secret|password|passwd|otp|pin|passcode)\s*[:=]\s*['\"]?([^\s'\",;]{4,})['\"]?"
-    ),
-    re.compile(
-        r"(?i)\b(otp|verification\s+code|one-time\s+password)\b([^0-9]{0,16})\b\d{4,8}\b"
-    ),
-)
-
-
-def scrub_secrets(text: str) -> str:
-    """Scrub obvious API keys, tokens, passwords, and OTPs from free-form text."""
-    if not text:
-        return text
-    cleaned = text
-    for pattern in _SECRET_PATTERNS:
-        if pattern.groups >= 2:
-            cleaned = pattern.sub(rf"\1: {REDACTED_VALUE}", cleaned)
-        else:
-            cleaned = pattern.sub(REDACTED_VALUE, cleaned)
-    return cleaned
-
-
-def _redact_value(value: Any) -> Any:
-    """Recursively redact sensitive keys and inline secrets in mapping/sequence structures."""
-    if isinstance(value, Mapping):
-        return {
-            str(k): (
-                REDACTED_VALUE
-                if str(k).lower() in _SENSITIVE_KEYS
-                else _redact_value(v)
-            )
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_redact_value(item) for item in value]
-    if isinstance(value, tuple):
-        return [_redact_value(item) for item in value]
-    if isinstance(value, str):
-        return scrub_secrets(value)
-    return value
-
-
-def sanitize_args(args: Mapping[str, Any] | None) -> str:
-    """Serialize ``args`` to JSON with sensitive keys and inline secrets redacted."""
-    sanitized = _redact_value(args) if args is not None else {}
-    return json.dumps(sanitized, sort_keys=True, default=str)
 
 
 class AuditLogger:
@@ -140,7 +70,7 @@ class AuditLogger:
         error: str | None = None,
     ) -> int:
         """Redact sensitive arguments, insert an audit row, and return its row id."""
-        sanitized_args = _redact_value(args) if args is not None else {}
+        sanitized_args = redact_value(args) if args is not None else {}
         args_json = json.dumps(sanitized_args, sort_keys=True, default=str)
         ts = datetime.now(timezone.utc).isoformat()
 

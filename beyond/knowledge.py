@@ -16,6 +16,8 @@ import httpx
 import numpy as np
 import ollama
 
+from beyond.safety.redact import redact_text
+
 _DEFAULT_OLLAMA_EMBED = ollama.embed
 _EMBED_TIMEOUT_S = 5.0
 _EMBED_CLIENT: ollama.Client | None = None
@@ -297,7 +299,7 @@ class KnowledgeBase:
                 logger.warning("Failed to read %s: %s", file_str, exc)
                 continue
 
-            chunks = chunk_text(content)
+            chunks = chunk_text(redact_text(content))
             embedded_chunks = [
                 (idx, chunk, self._safe_embed(chunk)[1])
                 for idx, chunk in enumerate(chunks)
@@ -391,7 +393,7 @@ class KnowledgeBase:
         if not isinstance(summary, str) or not summary.strip():
             raise ValueError("'summary' must be a non-empty string.")
 
-        clean_summary = summary.strip()
+        clean_summary = redact_text(summary.strip())
         created_at = _utc_now()
         _, blob = self._safe_embed(clean_summary) if embed else (None, b"")
 
