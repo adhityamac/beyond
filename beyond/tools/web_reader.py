@@ -12,6 +12,8 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from beyond.tools.meta import tool
+
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 _MAX_REDIRECTS = 3
 _DEFAULT_TIMEOUT_S = 10.0
@@ -259,6 +261,7 @@ def _extract_response_text(response: httpx.Response) -> str:
     raise ValueError(f"Unsupported content type: {media_type!r}.")
 
 
+@tool(tier=0, group="web", timeout=20.0)
 def fetch_webpage(
     url: str,
     max_chars: int = 4000,
@@ -321,6 +324,7 @@ def fetch_webpage(
 def make_web_reader_tool() -> Callable[[str, int], str]:
     """Return an Ollama-compatible ``fetch_webpage`` tool without internal parameters."""
 
+    @tool(tier=0, group="web", timeout=20.0, name="fetch_webpage")
     def fetch_webpage_tool(url: str, max_chars: int = 4000) -> str:
         """Fetch a public web page safely and return clean truncated text.
 

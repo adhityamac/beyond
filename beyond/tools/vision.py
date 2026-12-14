@@ -11,6 +11,8 @@ import ollama
 from PIL import ImageGrab
 import psutil
 
+from beyond.tools.meta import tool
+
 VALID_CAPTURE_TARGETS = frozenset({"active", "full"})
 
 _configured_libs: set[int] = set()
@@ -82,6 +84,7 @@ def _get_active_window_info() -> tuple[str, str, tuple[int, int, int, int]]:
     return title, process_name, bounds
 
 
+@tool(tier=0, group="vision", timeout=10.0)
 def get_active_window() -> str:
     """Return the title, process name, and dimensions of the active foreground window."""
     try:
@@ -160,6 +163,7 @@ def make_vision_tools(
     chat = chat_fn or ollama.chat
     capture = capture_fn or capture_screen_png
 
+    @tool(tier=0, group="vision", timeout=30.0)
     def inspect_screen(
         question: str = "Describe what is on screen.",
         target: str = "active",

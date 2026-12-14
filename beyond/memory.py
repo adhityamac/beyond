@@ -15,6 +15,8 @@ from typing import Any
 import numpy as np
 import ollama
 
+from beyond.tools.meta import tool
+
 _DEFAULT_OLLAMA_EMBED = ollama.embed
 _EMBED_TIMEOUT_S = 5.0
 
@@ -496,6 +498,7 @@ def make_memory_tools(
 ) -> tuple[Callable[[str, str], str], Callable[[str, int], str], Callable[[str], str]]:
     """Create Ollama-compatible (remember, recall, forget) tool functions for a MemoryStore."""
 
+    @tool(tier=1, group="memory", timeout=10.0)
     def remember(fact: str, category: str = "general") -> str:
         """Save a fact about the user to long-term memory.
 
@@ -508,6 +511,7 @@ def make_memory_tools(
         except ValueError as exc:
             return f"Could not save memory: {exc}"
 
+    @tool(tier=0, group="memory", timeout=10.0)
     def recall(query: str, limit: int = 5) -> str:
         """Search long-term memory for facts relevant to a query.
 
@@ -523,6 +527,7 @@ def make_memory_tools(
             for item in matches
         )
 
+    @tool(tier=1, group="memory", timeout=10.0)
     def forget(query_or_id: str) -> str:
         """Remove a stored memory by its numeric ID or a matching description.
 

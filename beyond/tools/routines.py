@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from beyond.tools.meta import tool
+
 _WHITELISTED_STEPS = frozenset(
     {"open_apps", "volume", "media", "brightness", "snap", "timer", "say"}
 )
@@ -147,6 +149,7 @@ def make_routine_tools(
     """
     routine_map = _normalize_routines(routines)
 
+    @tool(tier=1, group="routines", timeout=30.0)
     def list_routines() -> str:
         """List all configured declarative routines."""
         if not routine_map:
@@ -161,6 +164,7 @@ def make_routine_tools(
                 parts.append(f"{name} [{', '.join(steps) or 'empty'}]")
         return "Configured routines: " + "; ".join(parts) + "."
 
+    @tool(tier=1, group="routines", timeout=30.0)
     def run_routine(name: str) -> str:
         """Run a configured declarative routine by name.
 

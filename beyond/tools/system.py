@@ -10,6 +10,8 @@ import comtypes
 import psutil
 from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
 
+from beyond.tools.meta import tool
+
 _KEYEVENTF_EXTENDEDKEY = 0x0001
 _KEYEVENTF_KEYUP = 0x0002
 
@@ -31,6 +33,7 @@ _VOLUME_ACTIONS = {"get", "set", "up", "down", "mute", "unmute"}
 _POWER_ACTIONS = {"lock", "sleep", "restart", "shutdown"}
 
 
+@tool(tier=0, group="system", timeout=10.0)
 def system_status() -> str:
     """Get current CPU, RAM, battery, and active network status on this PC."""
     cpu = psutil.cpu_percent(interval=0.1)
@@ -76,6 +79,7 @@ def _get_endpoint_volume() -> Any:
     raise RuntimeError("Audio output device does not expose EndpointVolume.")
 
 
+@tool(tier=1, group="system", timeout=10.0)
 def volume_control(action: str, level: int | None = None) -> str:
     """Control Windows master speaker volume.
 
@@ -140,6 +144,7 @@ def volume_control(action: str, level: int | None = None) -> str:
         comtypes.CoUninitialize()
 
 
+@tool(tier=1, group="system", timeout=10.0)
 def media_control(action: str) -> str:
     """Send a Windows media transport key event.
 
@@ -170,6 +175,7 @@ def media_control(action: str) -> str:
     return f"Sent media command: {canonical}."
 
 
+@tool(tier=1, group="system", timeout=10.0)
 def brightness_control(level: int) -> str:
     """Set internal display brightness using Windows WMI/CIM.
 
@@ -209,6 +215,7 @@ def brightness_control(level: int) -> str:
     return f"Brightness set to {target}%."
 
 
+@tool(tier=2, group="system", timeout=10.0)
 def system_power(action: str, confirm: bool = False) -> str:
     """Lock, sleep, restart, or shut down the Windows PC.
 
