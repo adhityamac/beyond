@@ -338,6 +338,10 @@ def test_build_tool_registry_contains_all_tools(tmp_path: Path) -> None:
             "search_web",
             "find_file",
             "open_path",
+            "create_folder",
+            "move_file",
+            "write_note",
+            "delete_file",
             "clipboard_read",
             "clipboard_write",
             "system_status",
@@ -366,6 +370,7 @@ def test_build_tool_registry_with_vision_model_registers_inspect_screen(
 
     assert callable(tools_pkg.get_active_window)
     assert callable(tools_pkg.make_vision_tools)
+    assert callable(tools_pkg.make_file_extra_tools)
 
     manager = TimerManager()
     try:

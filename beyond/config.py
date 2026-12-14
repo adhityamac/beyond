@@ -54,6 +54,13 @@ def _parse_bool(value: Any, *, key: str) -> bool:
     raise ValueError(f"Invalid boolean value for {key}: {value!r}")
 
 
+def _parse_positive_int(value: Any, *, key: str) -> int:
+    num = int(value)
+    if num < 1:
+        raise ValueError(f"{key} must be a positive integer, got {value!r}")
+    return num
+
+
 def _parse_speech_rms(value: Any) -> float | None:
     if value is None:
         return None
@@ -81,6 +88,7 @@ class BeyondConfig:
     num_ctx: int = 32768
     keep_alive: str = "20m"
     max_history: int = 20
+    max_tool_rounds: int = 10
     hotkey: str = "f9"
     wake_enabled: bool = True
     wake_word: str = "beyond"
@@ -153,6 +161,10 @@ def load_config(
         cfg.keep_alive = str(toml_data["keep_alive"])
     if "max_history" in toml_data:
         cfg.max_history = int(toml_data["max_history"])
+    if "max_tool_rounds" in toml_data:
+        cfg.max_tool_rounds = _parse_positive_int(
+            toml_data["max_tool_rounds"], key="max_tool_rounds"
+        )
     if "hotkey" in toml_data:
         cfg.hotkey = str(toml_data["hotkey"])
     if "wake_enabled" in toml_data:
@@ -223,6 +235,13 @@ def load_config(
         cfg.keep_alive = env_map["BEYOND_KEEP_ALIVE"].strip()
     if "BEYOND_MAX_HISTORY" in env_map and env_map["BEYOND_MAX_HISTORY"].strip():
         cfg.max_history = int(env_map["BEYOND_MAX_HISTORY"])
+    if (
+        "BEYOND_MAX_TOOL_ROUNDS" in env_map
+        and env_map["BEYOND_MAX_TOOL_ROUNDS"].strip()
+    ):
+        cfg.max_tool_rounds = _parse_positive_int(
+            env_map["BEYOND_MAX_TOOL_ROUNDS"], key="BEYOND_MAX_TOOL_ROUNDS"
+        )
     if "BEYOND_HOTKEY" in env_map and env_map["BEYOND_HOTKEY"].strip():
         cfg.hotkey = env_map["BEYOND_HOTKEY"].strip()
     if "BEYOND_WAKE_ENABLED" in env_map and env_map["BEYOND_WAKE_ENABLED"].strip():

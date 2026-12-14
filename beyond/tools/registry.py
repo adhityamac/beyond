@@ -8,6 +8,7 @@ from typing import Any, Callable, Mapping, Sequence
 from beyond.timers import TimerManager
 from beyond.tools.apps import make_app_tools
 from beyond.tools.clipboard import clipboard_read, clipboard_write
+from beyond.tools.files_extra import make_file_extra_tools
 from beyond.tools.routines import make_routine_tools
 from beyond.tools.system import (
     brightness_control,
@@ -53,10 +54,12 @@ def build_tool_registry(
         Mapping of ``{tool_name: callable}`` suitable for Ollama tool calling.
     """
     app_tools = make_app_tools(apps=apps, allowed_dirs=allowed_dirs)
+    file_extra_tools = make_file_extra_tools(allowed_dirs)
     timer_tools = make_timer_tools(timer_manager)
 
     all_tools: list[Callable] = [
         *app_tools,
+        *file_extra_tools,
         clipboard_read,
         clipboard_write,
         system_status,

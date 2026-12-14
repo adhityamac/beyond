@@ -263,7 +263,12 @@ def test_think_caps_tool_rounds_at_four() -> None:
         return iter([_chunk(f"Step {rounds}. ", tool_calls=[_tool_call("noop", {})])])
 
     brain = BeyondBrain(
-        _make_config(), FakeMemory(), speaker, tools={"noop": noop}, chat_fn=chat_fn
+        _make_config(),
+        FakeMemory(),
+        speaker,
+        tools={"noop": noop},
+        chat_fn=chat_fn,
+        max_tool_rounds=4,
     )
     history: list[dict[str, object]] = []
 
@@ -324,6 +329,16 @@ def test_system_prompt_forbids_pre_tool_narration() -> None:
 
     assert "When calling a tool, call it immediately with NO introductory text." in prompt
     assert "Only speak a brief 1-2 sentence confirmation after the tool result arrives." in prompt
+
+
+def test_system_prompt_includes_multistep_and_confirmation_guidance() -> None:
+    brain = BeyondBrain(_make_config(), FakeMemory(), FakeSpeaker(), tools={})
+
+    prompt = brain.system_prompt("clean up desktop")
+
+    assert "For multi-step tasks, execute safe steps in sequence" in prompt
+    assert "CONFIRM_REQUIRED" in prompt
+    assert "confirm=True" in prompt
 
 
 def test_think_emits_thinking_speaking_idle_states() -> None:
@@ -399,3 +414,35 @@ def test_think_respects_custom_max_tool_rounds() -> None:
 
     assert rounds == 2
     assert reply == "Step 1. Step 2."
+
+
+def test_think_defaults_max_tool_rounds_to_ten_and_reads_config() -> None:
+    speaker = FakeSpeaker()
+    rounds = 0
+
+    def noop() -> str:
+        return "ok"
+
+    def chat_fn(**kwargs: object):
+        nonlocal rounds
+        rounds += 1
+        return iter([_chunk(f"Step {rounds}. ", tool_calls=[_tool_call("noop", {})])])
+
+    brain_default = BeyondBrain(
+        _make_config(), FakeMemory(), speaker, tools={"noop": noop}, chat_fn=chat_fn
+    )
+    assert brain_default.max_tool_rounds == 10
+    brain_default.think([], "Loop default")
+    assert rounds == 10
+
+    rounds = 0
+    brain_cfg = BeyondBrain(
+        _make_config(max_tool_rounds=3),
+        FakeMemory(),
+        FakeSpeaker(),
+        tools={"noop": noop},
+        chat_fn=chat_fn,
+    )
+    assert brain_cfg.max_tool_rounds == 3
+    brain_cfg.think([], "Loop cfg")
+    assert rounds == 3

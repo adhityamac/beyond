@@ -169,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
             tools_enabled=tools_enabled,
             think_off=think_off,
             on_state=on_state,
+            max_tool_rounds=getattr(config, "max_tool_rounds", 10),
         )
 
         keyboard.add_hotkey("esc", speaker.interrupt)

@@ -36,7 +36,7 @@ except ImportError:
 __all__ = ["BeyondBrain", "detect_capabilities", "pick_model"]
 
 DEFAULT_MODEL = "qwen35-abl-32k"
-MAX_TOOL_ROUNDS = 4
+MAX_TOOL_ROUNDS = 10
 
 
 def _extract_model_names(listed: Any) -> list[str]:
@@ -154,7 +154,7 @@ class BeyondBrain:
         think_off: bool = True,
         chat_fn: Callable[..., Any] | None = None,
         on_state: Callable[[str], None] | None = None,
-        max_tool_rounds: int = MAX_TOOL_ROUNDS,
+        max_tool_rounds: int | None = None,
     ) -> None:
         self.config = config
         self.memory = memory
@@ -164,7 +164,12 @@ class BeyondBrain:
         self.think_off = think_off
         self.chat_fn = chat_fn or ollama.chat
         self.on_state = on_state
-        self.max_tool_rounds = max(1, int(max_tool_rounds))
+        resolved_rounds = (
+            getattr(config, "max_tool_rounds", MAX_TOOL_ROUNDS)
+            if max_tool_rounds is None
+            else max_tool_rounds
+        )
+        self.max_tool_rounds = max(1, int(resolved_rounds))
 
     def _emit_state(self, state: str) -> None:
         """Emit a UI/status state transition safely."""
@@ -191,7 +196,10 @@ class BeyondBrain:
             "Use tools when they help. When calling a tool, call it immediately with NO "
             "introductory text. Only speak a brief 1-2 sentence confirmation after the tool "
             "result arrives. Only say you did something if a tool result confirms it. When the "
-            "user shares something worth remembering, call remember.\n\n"
+            "user shares something worth remembering, call remember.\n"
+            "For multi-step tasks, execute safe steps in sequence; if any tool returns "
+            "CONFIRM_REQUIRED, stop and ask the user for confirmation before retrying with "
+            "confirm=True.\n\n"
             f"What you know about the user:\n{facts}\n\nCurrent date and time: {now}"
         )
 
