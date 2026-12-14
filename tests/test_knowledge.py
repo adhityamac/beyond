@@ -384,27 +384,24 @@ def test_background_index_validates_interval_and_closed_state(
 
 
 def test_embed_read_timeout_degrades_gracefully(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A simulated httpx.ReadTimeout during embedding degrades to keyword search without raising."""
+    """A simulated httpx.ReadTimeout from ports.Embedder degrades to keyword search without raising."""
     import httpx
-    import beyond.knowledge as kb_mod
+    from beyond.ports import Embedder
 
-    class FailingClient:
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            pass
-
-        def embed(self, **kwargs: object) -> object:
+    class FailingEmbedder:
+        def embed(self, texts: list[str]) -> list[list[float]]:
             raise httpx.ReadTimeout("simulated read timeout")
 
-    monkeypatch.setattr(kb_mod, "_EMBED_CLIENT", None)
-    monkeypatch.setattr(kb_mod.ollama, "Client", FailingClient)
+    embedder = FailingEmbedder()
+    assert isinstance(embedder, Embedder)
 
     notes = tmp_path / "notes"
     notes.mkdir()
     (notes / "guide.md").write_text("Python asyncio event loop guide.", encoding="utf-8")
 
-    with KnowledgeBase(db_path=tmp_path / "timeout_kb.db") as k:
+    with KnowledgeBase(db_path=tmp_path / "timeout_kb.db", embedder=embedder) as k:
         with caplog.at_level("WARNING"):
             stats = k.index_folders([notes])
             assert stats["indexed_files"] == 1
@@ -421,21 +418,48 @@ def test_embed_read_timeout_degrades_gracefully(
     assert any("timed out" in rec.message.lower() or "failed" in rec.message.lower() for rec in caplog.records)
 
 
-def test_save_session_summary_embed_false_skips_ollama(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """save_session_summary(..., embed=False) writes directly to SQLite without calling Ollama."""
-    import beyond.knowledge as kb_mod
+def test_save_session_summary_embed_false_skips_ollama(tmp_path: Path) -> None:
+    """save_session_summary(..., embed=False) writes directly to SQLite without calling Embedder."""
+    from beyond.ports import Embedder
 
-    def fail_if_called(*args: object, **kwargs: object) -> object:
-        raise AssertionError("Ollama embed must not be called when embed=False")
+    class GuardEmbedder:
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            raise AssertionError("Embedder must not be called when embed=False")
 
-    monkeypatch.setattr(kb_mod, "_EMBED_CLIENT", None)
-    monkeypatch.setattr(kb_mod.ollama, "Client", fail_if_called)
+    embedder = GuardEmbedder()
+    assert isinstance(embedder, Embedder)
 
-    with KnowledgeBase(db_path=tmp_path / "no_embed.db") as k:
+    with KnowledgeBase(db_path=tmp_path / "no_embed.db", embedder=embedder) as k:
         sid = k.save_session_summary("Clean Ctrl+C shutdown summary", turns_count=3, embed=False)
         assert sid > 0
         rows = k.recall_sessions("", limit=5)
         assert len(rows) == 1
         assert rows[0]["summary"] == "Clean Ctrl+C shutdown summary"
+
+
+def test_knowledge_base_accepts_ports_embedder(tmp_path: Path) -> None:
+    """KnowledgeBase uses an injected ports.Embedder for indexing and search."""
+    from beyond.ports import Embedder
+
+    class FakeEmbedder:
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            self.calls.append(list(texts))
+            return [_topic_embed(t) for t in texts]
+
+    embedder = FakeEmbedder()
+    assert isinstance(embedder, Embedder)
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "docker.md").write_text("Docker container deployment notes.", encoding="utf-8")
+
+    with KnowledgeBase(db_path=tmp_path / "ports_kb.db", embedder=embedder) as k:
+        stats = k.index_folders([notes])
+        assert stats["indexed_files"] == 1
+        hits = k.search("docker", limit=1)
+        assert len(hits) == 1
+        assert "Docker" in hits[0]["content"]
+        assert len(embedder.calls) == 2

@@ -378,25 +378,45 @@ def test_close_runs_wal_checkpoint_truncate(tmp_path: Path) -> None:
     assert any("wal_checkpoint(TRUNCATE)" in stmt for stmt in executed_sql)
 
 
-def test_memory_embed_read_timeout_degrades_gracefully(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A simulated httpx.ReadTimeout during memory embedding degrades to keyword/recency."""
+def test_memory_embed_read_timeout_degrades_gracefully(tmp_path: Path) -> None:
+    """A simulated httpx.ReadTimeout from ports.Embedder degrades to keyword/recency."""
     import httpx
-    import beyond.memory as mem_mod
+    from beyond.ports import Embedder
 
-    class FailingClient:
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            pass
-
-        def embed(self, **kwargs: object) -> object:
+    class FailingEmbedder:
+        def embed(self, texts: list[str]) -> list[list[float]]:
             raise httpx.ReadTimeout("simulated read timeout")
 
-    monkeypatch.setattr(mem_mod, "_EMBED_CLIENT", None)
-    monkeypatch.setattr(mem_mod.ollama, "Client", FailingClient)
+    embedder = FailingEmbedder()
+    assert isinstance(embedder, Embedder)
 
-    with MemoryStore(db_path=tmp_path / "timeout_mem.db") as s:
+    with MemoryStore(db_path=tmp_path / "timeout_mem.db", embedder=embedder) as s:
         assert s.remember("User prefers dark mode") == "Saved."
         hits = s.recall("dark mode", limit=3)
         assert len(hits) == 1
         assert "dark mode" in hits[0]["fact"]
+
+
+def test_memory_store_accepts_ports_embedder_and_tools_import(tmp_path: Path) -> None:
+    """MemoryStore accepts a ports.Embedder and beyond.tools.memory_tools exports make_memory_tools."""
+    from beyond.ports import Embedder
+    from beyond.tools.memory_tools import make_memory_tools as direct_make_tools
+
+    class FakeEmbedder:
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            self.calls.append(list(texts))
+            return [_topic_embed(t) for t in texts]
+
+    embedder = FakeEmbedder()
+    assert isinstance(embedder, Embedder)
+    assert direct_make_tools is make_memory_tools
+
+    with MemoryStore(db_path=tmp_path / "ports_mem.db", embedder=embedder) as s:
+        assert s.remember("User loves Python") == "Saved."
+        hits = s.recall("Python", limit=1)
+        assert len(hits) == 1
+        assert hits[0]["fact"] == "User loves Python"
+        assert embedder.calls == [["User loves Python"], ["Python"]]
