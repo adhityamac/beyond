@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from beyond.knowledge import KnowledgeBase
+from beyond.tools.meta import tool
 
 __all__ = ["make_knowledge_tools"]
 
@@ -25,6 +26,7 @@ def make_knowledge_tools(
         Tuple of ``(search_notes, index_knowledge, recall_conversations)``.
     """
 
+    @tool(tier=0, group="knowledge", timeout=30.0)
     def search_notes(query: str, limit: int = 5) -> str:
         """Search indexed local notes, docs, and code files for relevant passages.
 
@@ -41,6 +43,7 @@ def make_knowledge_tools(
         ]
         return "\n".join(lines)
 
+    @tool(tier=1, group="knowledge", timeout=30.0)
     def index_knowledge(force: bool = False) -> str:
         """Index or re-index local notes and project folders into the knowledge base.
 
@@ -54,6 +57,7 @@ def make_knowledge_tools(
             f"Total chunks: {stats['total_chunks']}."
         )
 
+    @tool(tier=0, group="knowledge", timeout=30.0)
     def recall_conversations(query: str) -> str:
         """Recall past conversation session summaries relevant to a query.
 

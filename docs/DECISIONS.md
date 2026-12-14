@@ -55,3 +55,15 @@ Per `AGENTS.md`:
 - **Consequences:**
   - Zero VRAM contention with the LLM.
   - Graceful degradation across online/offline states and missing optional model assets.
+
+---
+
+## ADR-004: Add `send2trash` for reversible file deletions (P2-T5)
+
+- **Status:** Accepted
+- **Date:** 2026-12-14
+- **Context:** Phase 2 (`P2-T5`) requires reversible file deletion via the OS Recycle Bin rather than irreversible `unlink()` calls.
+- **Decision:** Add `send2trash` to `pyproject.toml` dependencies and route `beyond/safety/undo.py` `trash_file()` through `send2trash`.
+- **Consequences:**
+  - Deleted files remain recoverable from the Windows Recycle Bin.
+  - Adds one lightweight pure-Python/Win32 dependency with zero VRAM or runtime daemon impact.

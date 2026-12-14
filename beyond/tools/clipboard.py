@@ -6,6 +6,8 @@ import ctypes
 from ctypes import wintypes
 from typing import Any
 
+from beyond.tools.meta import tool
+
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 
@@ -55,6 +57,7 @@ def _get_win32_libs() -> tuple[Any, Any]:
     return user32, kernel32
 
 
+@tool(tier=0, group="clipboard", timeout=5.0)
 def clipboard_read() -> str:
     """Read plain Unicode text from the Windows clipboard."""
     try:
@@ -94,6 +97,7 @@ def clipboard_read() -> str:
         user32.CloseClipboard()
 
 
+@tool(tier=1, group="clipboard", timeout=5.0)
 def clipboard_write(text: str) -> str:
     """Write plain Unicode text to the Windows clipboard.
 

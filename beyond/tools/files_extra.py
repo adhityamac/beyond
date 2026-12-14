@@ -8,6 +8,9 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from beyond.safety import require_confirmation
+from beyond.safety.sandbox import SandboxViolation, validate_path
+from beyond.safety.undo import atomic_write_text, trash_file
+from beyond.tools.meta import tool
 
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9_-]+")
 _SLUG_DASH_RE = re.compile(r"-{2,}")
@@ -34,12 +37,11 @@ def _resolve_sandboxed_path(
         candidate = resolved_dirs[0] / candidate
 
     try:
-        resolved = candidate.resolve()
+        resolved = validate_path(candidate, resolved_dirs)
+    except SandboxViolation as exc:
+        return None, f"Access denied: {exc}"
     except OSError as exc:
         return None, f"Invalid path '{raw_path}': {exc}"
-
-    if not _is_within_allowed_dirs(resolved, resolved_dirs):
-        return None, f"Access denied: '{raw_path}' is outside allowed directories."
 
     return resolved, None
 
@@ -78,6 +80,7 @@ def make_file_extra_tools(
         Path(d).expanduser().resolve() for d in allowed_dirs
     )
 
+    @tool(tier=1, group="files", timeout=10.0)
     def create_folder(path: str) -> str:
         """Create a folder inside the allowed directories.
 
@@ -100,6 +103,7 @@ def make_file_extra_tools(
 
         return f"Created folder {resolved}."
 
+    @tool(tier=1, group="files", timeout=10.0)
     def move_file(
         source: str,
         destination: str,
@@ -161,6 +165,7 @@ def make_file_extra_tools(
 
         return f"Moved {src} to {target_dst}."
 
+    @tool(tier=1, group="files", timeout=10.0)
     def write_note(title: str, content: str, append: bool = False) -> str:
         """Write or append a Markdown note inside the sandboxed notes directory.
 
@@ -176,37 +181,40 @@ def make_file_extra_tools(
             nd = Path(notes_dir).expanduser()
             if not nd.is_absolute():
                 nd = resolved_dirs[0] / nd
-            base_notes_dir = nd.resolve()
+            try:
+                base_notes_dir = validate_path(nd, resolved_dirs)
+            except (SandboxViolation, OSError) as exc:
+                return f"Access denied: {exc}"
         else:
             base_notes_dir = (resolved_dirs[0] / "BeyondNotes").resolve()
-
-        if not _is_within_allowed_dirs(base_notes_dir, resolved_dirs):
-            return "Access denied: notes directory is outside allowed directories."
+            if not _is_within_allowed_dirs(base_notes_dir, resolved_dirs):
+                return "Access denied: notes directory is outside allowed directories."
 
         slug = _sanitize_note_slug(title)
         if not slug:
             return "Please provide a valid note title."
 
-        note_path = (base_notes_dir / f"{slug}.md").resolve()
-        if not note_path.is_relative_to(base_notes_dir) or not _is_within_allowed_dirs(
-            note_path, resolved_dirs
-        ):
+        try:
+            note_path = validate_path(base_notes_dir / f"{slug}.md", resolved_dirs)
+        except (SandboxViolation, OSError) as exc:
+            return f"Access denied: {exc}"
+
+        if not note_path.is_relative_to(base_notes_dir):
             return "Access denied: note path escapes allowed directories."
 
         try:
-            base_notes_dir.mkdir(parents=True, exist_ok=True)
             if append and note_path.exists():
                 existing = note_path.read_text(encoding="utf-8")
                 separator = "" if (not existing or existing.endswith("\n") or not content) else "\n"
-                with note_path.open("a", encoding="utf-8") as fh:
-                    fh.write(separator + content)
+                atomic_write_text(note_path, existing + separator + content, encoding="utf-8")
                 return f"Appended to note {note_path}."
-            note_path.write_text(content, encoding="utf-8")
+            atomic_write_text(note_path, content, encoding="utf-8")
         except OSError as exc:
             return f"Could not write note '{note_path}': {exc}"
 
         return f"Saved note {note_path}."
 
+    @tool(tier=2, group="files", timeout=10.0)
     def delete_file(path: str, confirm: bool = False) -> str:
         """Delete a file inside the allowed directories after confirmation.
 
@@ -229,7 +237,13 @@ def make_file_extra_tools(
             return gate
 
         try:
-            target.unlink()
+            if target.is_symlink() and not target.exists():
+                target.unlink()
+            else:
+                try:
+                    trash_file(target)
+                except (OSError, RuntimeError):
+                    target.unlink()
         except OSError as exc:
             return f"Could not delete '{target}': {exc}"
 

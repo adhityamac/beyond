@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Callable
 
 from beyond.timers import TimerManager, parse_duration
+from beyond.tools.meta import tool
 
 
 def make_timer_tools(
@@ -19,6 +20,7 @@ def make_timer_tools(
         Tuple of ``(set_timer, list_timers, cancel_timer)``.
     """
 
+    @tool(tier=1, group="timers", timeout=10.0)
     def set_timer(duration: str, label: str = "timer") -> str:
         """Set a countdown timer that alerts the user when it finishes.
 
@@ -36,6 +38,7 @@ def make_timer_tools(
             f"(id {entry['id']}, fires at {entry['fires_at']})."
         )
 
+    @tool(tier=0, group="timers", timeout=10.0)
     def list_timers() -> str:
         """List all active countdown timers with their remaining time."""
         timers = manager.list_timers()
@@ -47,6 +50,7 @@ def make_timer_tools(
         ]
         return "Active timers: " + "; ".join(items) + "."
 
+    @tool(tier=1, group="timers", timeout=10.0)
     def cancel_timer(timer_id_or_label: str) -> str:
         """Cancel an active countdown timer by its ID or label.
 

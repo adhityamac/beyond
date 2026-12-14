@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 from urllib.parse import quote_plus
 
+from beyond.tools.meta import tool
+
 
 def _is_within_allowed_dirs(target: Path, allowed_dirs: Sequence[Path]) -> bool:
     """Return True if resolved ``target`` sits inside any directory in ``allowed_dirs``."""
@@ -44,6 +46,7 @@ def make_app_tools(
         Path(d).expanduser().resolve() for d in allowed_dirs
     )
 
+    @tool(tier=1, group="apps", timeout=10.0)
     def open_app(name: str) -> str:
         """Open a whitelisted application on this PC.
 
@@ -79,6 +82,7 @@ def make_app_tools(
 
         return f"Opened {name}."
 
+    @tool(tier=0, group="apps", timeout=10.0)
     def search_web(query: str) -> str:
         """Search the web in the user's default browser.
 
@@ -91,6 +95,7 @@ def make_app_tools(
         webbrowser.open(f"https://www.google.com/search?q={quote_plus(cleaned)}")
         return f"Opened search results for {cleaned}."
 
+    @tool(tier=0, group="files", timeout=10.0)
     def find_file(query: str, max_results: int = 5) -> str:
         """Search for files or folders by name inside allowed directories only.
 
@@ -131,6 +136,7 @@ def make_app_tools(
             return f"No files matching '{cleaned}' found in allowed directories."
         return "Found files:\n" + "\n".join(matches)
 
+    @tool(tier=1, group="files", timeout=10.0)
     def open_path(path: str) -> str:
         """Open a file or folder inside the allowed directories.
 

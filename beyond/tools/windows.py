@@ -6,6 +6,8 @@ import ctypes
 from ctypes import wintypes
 from typing import Any
 
+from beyond.tools.meta import tool
+
 SW_MAXIMIZE = 3
 SW_MINIMIZE = 6
 SW_RESTORE = 9
@@ -193,6 +195,7 @@ def _find_window(query: str) -> tuple[int, str] | None:
     return None
 
 
+@tool(tier=0, group="windows", timeout=10.0)
 def list_windows() -> str:
     """List visible top-level windows with non-empty titles."""
     try:
@@ -205,6 +208,7 @@ def list_windows() -> str:
     return "Open windows: " + "; ".join(title for _, title in windows) + "."
 
 
+@tool(tier=1, group="windows", timeout=10.0)
 def focus_window(query: str) -> str:
     """Restore if minimized and focus the first window matching ``query``.
 
@@ -228,6 +232,7 @@ def focus_window(query: str) -> str:
     return f"Focused '{title}'."
 
 
+@tool(tier=1, group="windows", timeout=10.0)
 def snap_window(query: str, position: str) -> str:
     """Snap or resize a matching window on its current monitor.
 
@@ -256,6 +261,7 @@ def snap_window(query: str, position: str) -> str:
     return f"Snapped '{title}' to {pos}."
 
 
+@tool(tier=2, group="windows", timeout=10.0)
 def close_window(query: str, confirm: bool = False) -> str:
     """Close a matching window after explicit confirmation.
 

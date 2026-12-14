@@ -19,6 +19,7 @@ dependencies = [
     "pycaw",
     "comtypes",
     "pillow",
+    "send2trash",
 ]
 
 [project.optional-dependencies]
