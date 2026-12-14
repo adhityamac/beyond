@@ -157,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
                 "memory_tools": memory_tools,
                 "routines": getattr(config, "routines", {}),
                 "say_fn": speaker.say,
+                "vision_model": config.model,
             },
         )
         tools = build_tool_registry(**tool_kwargs)

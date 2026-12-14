@@ -12,6 +12,7 @@ from beyond.tools.system import (
     volume_control,
 )
 from beyond.tools.timer_tools import make_timer_tools
+from beyond.tools.vision import get_active_window, make_vision_tools
 from beyond.tools.windows import (
     close_window,
     focus_window,
@@ -26,10 +27,12 @@ __all__ = [
     "clipboard_write",
     "close_window",
     "focus_window",
+    "get_active_window",
     "list_windows",
     "make_app_tools",
     "make_routine_tools",
     "make_timer_tools",
+    "make_vision_tools",
     "media_control",
     "snap_window",
     "system_power",

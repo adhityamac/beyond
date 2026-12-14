@@ -405,6 +405,7 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
     assert len(pill_instances) == 1
     pill = pill_instances[0]
     assert captured_tool_kw["routines"] == {"focus": {"volume": 35}}
+    assert captured_tool_kw["vision_model"] == cfg.model
     assert callable(captured_tool_kw["say_fn"])
     assert captured_brain_kw["on_state"] == pill.set_state
     assert captured_speech_kw["on_state"] == pill.set_state

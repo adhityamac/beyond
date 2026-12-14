@@ -17,6 +17,7 @@ from beyond.tools.system import (
     volume_control,
 )
 from beyond.tools.timer_tools import make_timer_tools
+from beyond.tools.vision import get_active_window, make_vision_tools
 from beyond.tools.windows import (
     close_window,
     focus_window,
@@ -32,6 +33,7 @@ def build_tool_registry(
     memory_tools: Sequence[Callable] = (),
     routines: Mapping[str, Mapping[str, Any]] | None = None,
     say_fn: Callable[[str], Any] | None = None,
+    vision_model: str | None = None,
 ) -> dict[str, Callable]:
     """Assemble the complete tool dictionary keyed by function name.
 
@@ -43,6 +45,9 @@ def build_tool_registry(
         routines: Optional mapping of declarative routines. When provided (even if empty),
             window management and routine tools are also registered.
         say_fn: Optional speech callback for routine ``say`` steps.
+        vision_model: Optional Ollama model name for on-demand screen inspection.
+            ``get_active_window`` is always registered; ``inspect_screen`` is added
+            when ``vision_model`` is provided.
 
     Returns:
         Mapping of ``{tool_name: callable}`` suitable for Ollama tool calling.
@@ -62,6 +67,11 @@ def build_tool_registry(
         *timer_tools,
         *memory_tools,
     ]
+    if vision_model:
+        all_tools.extend(make_vision_tools(model=vision_model))
+    else:
+        all_tools.append(get_active_window)
+
     if routines is not None:
         all_tools.extend([list_windows, focus_window, snap_window, close_window])
         actions = {fn.__name__: fn for fn in all_tools}

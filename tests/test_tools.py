@@ -349,10 +349,35 @@ def test_build_tool_registry_contains_all_tools(tmp_path: Path) -> None:
             "list_timers",
             "cancel_timer",
             "remember",
+            "get_active_window",
         }
         assert set(registry.keys()) == expected
         for fn in registry.values():
             assert callable(fn)
             assert fn.__doc__
+    finally:
+        manager.shutdown()
+
+
+def test_build_tool_registry_with_vision_model_registers_inspect_screen(
+    tmp_path: Path,
+) -> None:
+    from beyond import tools as tools_pkg
+
+    assert callable(tools_pkg.get_active_window)
+    assert callable(tools_pkg.make_vision_tools)
+
+    manager = TimerManager()
+    try:
+        registry = build_tool_registry(
+            apps={"notepad": "notepad"},
+            allowed_dirs=[tmp_path],
+            timer_manager=manager,
+            vision_model="qwen3.5:4b",
+        )
+        assert {"get_active_window", "inspect_screen"}.issubset(registry.keys())
+        for name in ("get_active_window", "inspect_screen"):
+            assert callable(registry[name])
+            assert registry[name].__doc__
     finally:
         manager.shutdown()

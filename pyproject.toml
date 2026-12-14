@@ -18,6 +18,7 @@ dependencies = [
     "psutil",
     "pycaw",
     "comtypes",
+    "pillow",
 ]
 
 [project.optional-dependencies]
