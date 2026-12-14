@@ -118,6 +118,7 @@ class BeyondConfig:
     wake_enabled: bool = True
     wake_word: str = "beyond"
     pill_enabled: bool = True
+    tray_enabled: bool = True
     voice: str = "en-GB-RyanNeural"
     tts_rate: str = "+5%"
     tts_engine: str = "auto"
@@ -214,6 +215,8 @@ def load_config(
         cfg.wake_word = str(toml_data["wake_word"])
     if "pill_enabled" in toml_data:
         cfg.pill_enabled = _parse_bool(toml_data["pill_enabled"], key="pill_enabled")
+    if "tray_enabled" in toml_data:
+        cfg.tray_enabled = _parse_bool(toml_data["tray_enabled"], key="tray_enabled")
     if "voice" in toml_data:
         cfg.voice = str(toml_data["voice"])
     if "tts_rate" in toml_data:
@@ -347,6 +350,10 @@ def load_config(
     if "BEYOND_PILL_ENABLED" in env_map and env_map["BEYOND_PILL_ENABLED"].strip():
         cfg.pill_enabled = _parse_bool(
             env_map["BEYOND_PILL_ENABLED"], key="BEYOND_PILL_ENABLED"
+        )
+    if "BEYOND_TRAY_ENABLED" in env_map and env_map["BEYOND_TRAY_ENABLED"].strip():
+        cfg.tray_enabled = _parse_bool(
+            env_map["BEYOND_TRAY_ENABLED"], key="BEYOND_TRAY_ENABLED"
         )
     if "BEYOND_VOICE" in env_map and env_map["BEYOND_VOICE"].strip():
         cfg.voice = env_map["BEYOND_VOICE"].strip()

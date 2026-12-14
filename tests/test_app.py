@@ -29,6 +29,13 @@ def _load_app_module():
         "beyond.voice_out": {"Speaker": object},
         "beyond.voice_in": {"SpeechInput": object},
         "beyond.ui_pill": {"StatusPill": object},
+        "beyond.tray": {"TrayController": object},
+        "beyond.logging_setup": {"setup_logging": lambda *a, **kw: None},
+        "beyond.doctor": {"run_doctor": lambda *a, **kw: (True, "")},
+        "beyond.autostart": {
+            "install_startup": lambda *a, **kw: Path("Beyond.bat"),
+            "remove_startup": lambda *a, **kw: "Removed",
+        },
         "beyond.proactive": {"ProactiveEngine": object},
         "beyond.timers": {"TimerManager": object},
         "beyond.plugins": {},
@@ -89,6 +96,7 @@ def _fake_config(tmp_path: Path) -> SimpleNamespace:
         top_k_memories=6,
         memory_dedup_threshold=0.90,
         pill_enabled=True,
+        tray_enabled=True,
         routines={"focus": {"volume": 35}},
         mcp_servers={},
         low_battery_threshold=20,
@@ -110,16 +118,35 @@ def test_parse_args_defaults_and_flags() -> None:
     assert default_args.config is None
     assert default_args.no_wake is False
     assert default_args.no_pill is False
+    assert default_args.no_tray is False
     assert default_args.list_devices is False
+    assert default_args.doctor is False
+    assert default_args.install_startup is False
+    assert default_args.remove_startup is False
 
     parsed = app_mod.parse_args(
-        ["--text", "--config", "custom.toml", "--no-wake", "--no-pill", "--list-devices"]
+        [
+            "--text",
+            "--config",
+            "custom.toml",
+            "--no-wake",
+            "--no-pill",
+            "--no-tray",
+            "--list-devices",
+            "--doctor",
+            "--install-startup",
+            "--remove-startup",
+        ]
     )
     assert parsed.text is True
     assert parsed.config == Path("custom.toml")
     assert parsed.no_wake is True
     assert parsed.no_pill is True
+    assert parsed.no_tray is True
     assert parsed.list_devices is True
+    assert parsed.doctor is True
+    assert parsed.install_startup is True
+    assert parsed.remove_startup is True
 
 
 def test_main_list_devices_prints_and_exits_early(
@@ -923,3 +950,243 @@ def test_main_passes_phase9_tts_and_vad_kwargs_with_compatibility(
     assert rc2 == 0
     assert "tts_engine" not in captured_speaker_kw
     assert "vad_model_path" not in captured_speech_kw
+
+
+def test_config_tray_enabled_default_and_env_override(tmp_path: Path) -> None:
+    from beyond.config import BeyondConfig, load_config
+
+    assert BeyondConfig().tray_enabled is True
+    cfg_default = load_config(base_dir=tmp_path, env={})
+    assert cfg_default.tray_enabled is True
+    cfg_off = load_config(base_dir=tmp_path, env={"BEYOND_TRAY_ENABLED": "false"})
+    assert cfg_off.tray_enabled is False
+
+
+def test_main_doctor_prints_report_and_returns_status(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    cfg = _fake_config(tmp_path)
+    monkeypatch.setattr(app_mod, "load_config", lambda config_path=None: cfg)
+    monkeypatch.setattr(
+        app_mod,
+        "pick_model",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("pick_model should not run")),
+    )
+
+    monkeypatch.setattr(app_mod, "run_doctor", lambda c: (True, "[PASS] All good"))
+    assert app_mod.main(["--doctor"]) == 0
+    assert "[PASS] All good" in capsys.readouterr().out
+
+    monkeypatch.setattr(app_mod, "run_doctor", lambda c: (False, "[FAIL] Broken"))
+    assert app_mod.main(["--doctor"]) == 1
+    assert "[FAIL] Broken" in capsys.readouterr().out
+
+
+def test_main_install_and_remove_startup_exit_early(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        app_mod,
+        "load_config",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("load_config should not run")),
+    )
+    installed_calls: list[tuple[Path, Path]] = []
+
+    def fake_install(py_exe: Path, script_path: Path) -> Path:
+        installed_calls.append((py_exe, script_path))
+        return tmp_path / "Beyond.bat"
+
+    monkeypatch.setattr(app_mod, "install_startup", fake_install)
+    monkeypatch.setattr(app_mod, "remove_startup", lambda: "Removed Beyond.bat")
+
+    assert app_mod.main(["--install-startup"]) == 0
+    assert len(installed_calls) == 1
+    assert "Beyond.bat" in capsys.readouterr().out
+
+    assert app_mod.main(["--remove-startup"]) == 0
+    assert "Removed Beyond.bat" in capsys.readouterr().out
+
+
+def test_main_wires_logging_and_tray_callbacks_and_respects_no_tray(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = _fake_config(tmp_path)
+    log_dirs: list[Path] = []
+    tray_instances: list[object] = []
+    events: list[str] = []
+
+    class FakeMemoryStore:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeKnowledgeBase:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+            return 1
+
+        def close(self) -> None:
+            pass
+
+    class FakeSpeaker:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def say(self, text: str) -> int:
+            return 0
+
+        def wait_idle(self) -> bool:
+            return True
+
+        def interrupt(self) -> None:
+            events.append("speaker:interrupt")
+
+        def close(self) -> None:
+            pass
+
+    class FakeTimerManager:
+        def __init__(self, on_fire=None) -> None:
+            pass
+
+        def list_timers(self) -> list[dict[str, object]]:
+            return []
+
+        def shutdown(self) -> None:
+            pass
+
+    class FakeProactiveEngine:
+        def __init__(self, **kwargs: object) -> None:
+            self.dnd = False
+
+        def set_dnd(self, enabled: bool) -> str:
+            self.dnd = enabled
+            events.append(f"dnd:{enabled}")
+            return ""
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+    class FakeStatusPill:
+        def __init__(self, **kwargs: object) -> None:
+            self.visible = True
+
+        def start(self) -> None:
+            pass
+
+        def set_state(self, state: str) -> None:
+            pass
+
+        def set_visible(self, visible: bool) -> None:
+            self.visible = visible
+            events.append(f"pill_visible:{visible}")
+
+        def close(self) -> None:
+            pass
+
+    class FakeSpeechInput:
+        def __init__(self, **kwargs: object) -> None:
+            self.wake_enabled = bool(kwargs.get("wake_enabled", True))
+            self.calls = 0
+
+        def load_models(self) -> None:
+            pass
+
+        def listen_text(self) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                tray = tray_instances[-1]
+                tray.on_toggle_pill()
+                tray.on_toggle_dnd()
+                tray.on_toggle_wake()
+                tray.on_quit()
+            return ""
+
+    class FakeBrain:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def think(self, history: list[dict[str, object]], text: str) -> str:
+            return "ok"
+
+    class FakeTrayController:
+        def __init__(
+            self,
+            enabled: bool = True,
+            on_toggle_pill=None,
+            on_toggle_dnd=None,
+            on_toggle_wake=None,
+            on_quit=None,
+        ) -> None:
+            self.enabled = enabled
+            self.on_toggle_pill = on_toggle_pill
+            self.on_toggle_dnd = on_toggle_dnd
+            self.on_toggle_wake = on_toggle_wake
+            self.on_quit = on_quit
+            self.started = False
+            self.stopped = False
+            tray_instances.append(self)
+
+        def start(self) -> None:
+            self.started = True
+            events.append("tray:start")
+
+        def stop(self) -> None:
+            self.stopped = True
+            events.append("tray:stop")
+
+    monkeypatch.setattr(app_mod, "load_config", lambda config_path=None: cfg)
+    monkeypatch.setattr(app_mod, "setup_logging", lambda log_dir: log_dirs.append(log_dir))
+    monkeypatch.setattr(app_mod, "pick_model", lambda m, explicit=False: m)
+    monkeypatch.setattr(app_mod, "detect_capabilities", lambda m: (True, True))
+    monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
+    monkeypatch.setattr(app_mod, "MemoryStore", FakeMemoryStore)
+    monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
+    monkeypatch.setattr(app_mod, "KnowledgeBase", FakeKnowledgeBase)
+    monkeypatch.setattr(app_mod, "make_knowledge_tools", lambda kb, dirs: ())
+    monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
+    monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
+    monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
+    monkeypatch.setattr(app_mod, "StatusPill", FakeStatusPill)
+    monkeypatch.setattr(app_mod, "TrayController", FakeTrayController)
+    monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
+    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
+    monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
+
+    rc = app_mod.main([])
+
+    assert rc == 0
+    assert log_dirs == [cfg.base_dir / "logs"]
+    assert len(tray_instances) == 1
+    assert tray_instances[0].started is True
+    assert tray_instances[0].stopped is True
+    assert cfg.wake_enabled is False
+    assert events == [
+        "tray:start",
+        "pill_visible:False",
+        "dnd:True",
+        "speaker:interrupt",
+        "tray:stop",
+    ]
+
+    # --no-tray skips TrayController creation
+    tray_instances.clear()
+    monkeypatch.setattr(
+        app_mod,
+        "SpeechInput",
+        type(
+            "EOFSpeech",
+            (FakeSpeechInput,),
+            {"listen_text": lambda self: (_ for _ in ()).throw(EOFError)},
+        ),
+    )
+    assert app_mod.main(["--no-tray"]) == 0
+    assert tray_instances == []

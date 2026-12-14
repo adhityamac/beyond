@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -12,9 +13,12 @@ import keyboard
 import ollama
 import sounddevice as sd
 
+from beyond.autostart import install_startup, remove_startup
 from beyond.brain import BeyondBrain, detect_capabilities, pick_model
 from beyond.config import load_config
+from beyond.doctor import run_doctor
 from beyond.knowledge import KnowledgeBase
+from beyond.logging_setup import setup_logging
 from beyond.memory import MemoryStore, make_memory_tools
 from beyond.plugins.mcp_bridge import load_mcp_tools
 from beyond.proactive import ProactiveEngine
@@ -22,6 +26,7 @@ from beyond.timers import TimerManager
 from beyond.tools.knowledge_tools import make_knowledge_tools
 from beyond.tools.proactive_tools import make_proactive_tools
 from beyond.tools.registry import build_tool_registry
+from beyond.tray import TrayController
 from beyond.voice_in import SpeechInput
 from beyond.voice_out import Speaker
 
@@ -92,9 +97,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Disable the floating status pill overlay.",
     )
     parser.add_argument(
+        "--no-tray",
+        action="store_true",
+        help="Disable the system tray icon.",
+    )
+    parser.add_argument(
         "--list-devices",
         action="store_true",
         help="Print available audio input/output devices and exit.",
+    )
+    parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Run self-diagnostics and exit.",
+    )
+    parser.add_argument(
+        "--install-startup",
+        action="store_true",
+        help="Install Beyond into the Windows Startup folder and exit.",
+    )
+    parser.add_argument(
+        "--remove-startup",
+        action="store_true",
+        help="Remove Beyond from the Windows Startup folder and exit.",
     )
     return parser.parse_args(argv)
 
@@ -110,7 +135,27 @@ def main(argv: list[str] | None = None) -> int:
         print(sd.query_devices())
         return 0
 
+    if args.install_startup:
+        script_path = (
+            Path(sys.argv[0]).resolve()
+            if sys.argv and sys.argv[0]
+            else Path(__file__).resolve()
+        )
+        launcher = install_startup(Path(sys.executable), script_path)
+        print(f"Installed startup launcher: {launcher}")
+        return 0
+
+    if args.remove_startup:
+        print(remove_startup())
+        return 0
+
     config = load_config(config_path=args.config)
+    if args.doctor:
+        ok, report = run_doctor(config)
+        print(report)
+        return 0 if ok else 1
+
+    setup_logging(config.base_dir / "logs")
     if args.no_wake:
         config.wake_enabled = False
 
@@ -134,9 +179,11 @@ def main(argv: list[str] | None = None) -> int:
     speaker: Any = None
     timer_manager: Any = None
     pill: Any = None
+    tray: Any = None
     proactive_engine: Any = None
     mcp_clients: list[Any] = []
     history: list[dict[str, Any]] = []
+    stop_requested = threading.Event()
 
     try:
         memory = MemoryStore(
@@ -265,15 +312,53 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(f"{how}. Esc stops speech. Ctrl+C quits.")
 
+        if getattr(config, "tray_enabled", True) and not args.text and not args.no_tray:
+            pill_visible = pill is not None
+
+            def _toggle_pill() -> None:
+                nonlocal pill_visible
+                if pill is None:
+                    return
+                pill_visible = not pill_visible
+                pill.set_visible(pill_visible)
+
+            def _toggle_dnd() -> None:
+                if proactive_engine is not None:
+                    proactive_engine.set_dnd(not proactive_engine.dnd)
+
+            def _toggle_wake() -> None:
+                if speech_input is not None:
+                    next_wake = not bool(getattr(speech_input, "wake_enabled", True))
+                    speech_input.wake_enabled = next_wake
+                    config.wake_enabled = next_wake
+                else:
+                    config.wake_enabled = not bool(getattr(config, "wake_enabled", True))
+
+            def _quit_from_tray() -> None:
+                stop_requested.set()
+                if speaker is not None:
+                    speaker.interrupt()
+
+            tray = TrayController(
+                enabled=True,
+                on_toggle_pill=_toggle_pill,
+                on_toggle_dnd=_toggle_dnd,
+                on_toggle_wake=_toggle_wake,
+                on_quit=_quit_from_tray,
+            )
+            tray.start()
+
         proactive_engine.start()
         try:
-            while True:
+            while not stop_requested.is_set():
                 if args.text:
                     text = input("You: ").strip()
                 else:
                     text = speech_input.listen_text().strip()
                     if text:
                         print(f"You: {text}")
+                if stop_requested.is_set():
+                    break
                 if not text:
                     continue
                 brain.think(history, text)
@@ -286,6 +371,8 @@ def main(argv: list[str] | None = None) -> int:
                 client.close()
             except Exception:
                 pass
+        if tray is not None:
+            tray.stop()
         if proactive_engine is not None:
             proactive_engine.stop()
         if pill is not None:
