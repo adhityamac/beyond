@@ -87,19 +87,27 @@ class MemoryStore:
     def _init_schema(self) -> None:
         if str(self.db_path) != ":memory:":
             self._conn.execute("PRAGMA journal_mode=WAL;")
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS memories (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                fact TEXT NOT NULL,
-                category TEXT NOT NULL DEFAULT 'general',
-                embedding BLOB NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        self._conn.commit()
+        version = int(self._conn.execute("PRAGMA user_version;").fetchone()[0])
+        if version < 1:
+            try:
+                self._conn.execute("BEGIN;")
+                self._conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS memories (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        fact TEXT NOT NULL,
+                        category TEXT NOT NULL DEFAULT 'general',
+                        embedding BLOB NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                self._conn.execute("PRAGMA user_version = 1;")
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def _default_embed(self, text: str) -> Sequence[float]:
         """Compute a unit-normalized float32 embedding using Ollama."""
@@ -411,12 +419,53 @@ class MemoryStore:
 
         return None
 
+    def backup(self, backup_dir: Path | None = None, keep: int = 7) -> Path:
+        """Create a consistent SQLite backup and prune older backups beyond `keep`."""
+        if keep < 1:
+            raise ValueError("'keep' must be at least 1.")
+
+        target_dir = Path(backup_dir) if backup_dir is not None else self.db_path.parent / "backups"
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        stem = self.db_path.stem if str(self.db_path) != ":memory:" else "memory"
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+        backup_path = target_dir / f"{stem}_{timestamp}.db"
+        counter = 1
+        while backup_path.exists():
+            backup_path = target_dir / f"{stem}_{timestamp}_{counter}.db"
+            counter += 1
+
+        with self._lock:
+            self._ensure_open()
+            dst_conn = sqlite3.connect(str(backup_path))
+            try:
+                with dst_conn:
+                    self._conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+
+        backups = sorted(
+            (p for p in target_dir.glob("*.db") if p.is_file()),
+            key=lambda p: (p.stat().st_mtime_ns, p.name),
+            reverse=True,
+        )
+        for old_backup in backups[keep:]:
+            old_backup.unlink(missing_ok=True)
+
+        return backup_path
+
     def close(self) -> None:
-        """Close the underlying SQLite database connection."""
+        """Checkpoint WAL and close the underlying SQLite database connection."""
         with self._lock:
             if not self._closed:
-                self._conn.close()
-                self._closed = True
+                try:
+                    if str(self.db_path) != ":memory:":
+                        self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                except sqlite3.Error as exc:
+                    logger.warning("WAL checkpoint on close failed: %s", exc)
+                finally:
+                    self._conn.close()
+                    self._closed = True
 
     def __enter__(self) -> MemoryStore:
         return self

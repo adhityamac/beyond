@@ -314,3 +314,65 @@ def test_closed_store_raises_runtime_error(tmp_path: Path) -> None:
     s.close()  # idempotent
     with pytest.raises(RuntimeError, match="closed"):
         s.list_all()
+    with pytest.raises(RuntimeError, match="closed"):
+        s.backup(tmp_path / "backups")
+
+
+def test_wal_mode_and_user_version_migration(tmp_path: Path) -> None:
+    """MemoryStore enables WAL mode and sets PRAGMA user_version = 1 transactionally."""
+    db_path = tmp_path / "wal_mig.db"
+    with MemoryStore(db_path=db_path, embed_fn=_topic_embed) as s:
+        journal_mode = s._conn.execute("PRAGMA journal_mode;").fetchone()[0]
+        user_version = s._conn.execute("PRAGMA user_version;").fetchone()[0]
+        assert str(journal_mode).lower() == "wal"
+        assert int(user_version) == 1
+        s.remember("User likes SQLite WAL mode")
+
+    # Re-opening preserves user_version == 1 and existing data.
+    with MemoryStore(db_path=db_path, embed_fn=_topic_embed) as s2:
+        assert int(s2._conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert len(s2.list_all()) == 1
+
+
+def test_backup_creates_valid_sqlite_db_and_prunes_old_backups(tmp_path: Path) -> None:
+    """backup() uses sqlite3.Connection.backup() and keeps at most `keep` newest backups."""
+    db_path = tmp_path / "mem.db"
+    with MemoryStore(db_path=db_path, embed_fn=_topic_embed) as s:
+        s.remember("Fact one for backup")
+        default_backup = s.backup()
+        assert default_backup.parent == db_path.parent / "backups"
+        assert default_backup.is_file()
+
+        # Verify the backup is a valid SQLite database containing the remembered fact.
+        b_conn = sqlite3.connect(str(default_backup))
+        try:
+            rows = b_conn.execute("SELECT fact FROM memories").fetchall()
+            assert [r[0] for r in rows] == ["Fact one for backup"]
+        finally:
+            b_conn.close()
+
+        custom_dir = tmp_path / "custom_backups"
+        created: list[Path] = []
+        for idx in range(4):
+            s.remember(f"Backup iteration {idx}")
+            created.append(s.backup(backup_dir=custom_dir, keep=2))
+
+        remaining = sorted(custom_dir.glob("*.db"))
+        assert len(remaining) == 2
+        assert set(remaining) == {created[-2], created[-1]}
+
+        with pytest.raises(ValueError, match="at least 1"):
+            s.backup(backup_dir=custom_dir, keep=0)
+
+
+def test_close_runs_wal_checkpoint_truncate(tmp_path: Path) -> None:
+    """close() executes PRAGMA wal_checkpoint(TRUNCATE); before closing the connection."""
+    db_path = tmp_path / "checkpoint.db"
+    s = MemoryStore(db_path=db_path, embed_fn=_topic_embed)
+    s.remember("User tests WAL checkpoint on close")
+
+    executed_sql: list[str] = []
+    s._conn.set_trace_callback(executed_sql.append)
+    s.close()
+
+    assert any("wal_checkpoint(TRUNCATE)" in stmt for stmt in executed_sql)
