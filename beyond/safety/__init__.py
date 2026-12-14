@@ -6,7 +6,21 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import Any
 
-CONFIRM_PREFIX = "CONFIRM_REQUIRED:"
+from beyond.safety.confirm import (
+    CONFIRM_PREFIX,
+    is_yes_confirmation,
+    require_confirmation,
+    strip_llm_confirm,
+)
+
+__all__ = [
+    "ActionTier",
+    "CONFIRM_PREFIX",
+    "classify_tool_tier",
+    "is_yes_confirmation",
+    "require_confirmation",
+    "strip_llm_confirm",
+]
 
 _ALWAYS_CONFIRM_TOOLS = frozenset({"delete_file", "close_window"})
 
@@ -16,34 +30,6 @@ class ActionTier(str, Enum):
 
     SAFE_AUTO = "safe_auto"
     CONFIRM_REQUIRED = "confirm_required"
-
-
-def require_confirmation(action_desc: str, confirmed: bool) -> str | None:
-    """Return a confirmation prompt string if ``confirmed`` is False, else None."""
-    if not confirmed:
-        return (
-            f"{CONFIRM_PREFIX} Ask the user to confirm before {action_desc} "
-            "(then retry with confirm=True)."
-        )
-    return None
-
-
-_YES_CONFIRMATIONS = frozenset(
-    {"yes", "confirm", "confirmed", "yes confirm", "yes do it", "proceed", "confirm action"}
-)
-
-
-def is_yes_confirmation(text: str) -> bool:
-    """Return True if the raw user utterance is an explicit confirmation phrase."""
-    norm = " ".join(text.lower().strip().rstrip(".!,").split())
-    return norm in _YES_CONFIRMATIONS
-
-
-def strip_llm_confirm(arguments: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Strip any LLM-supplied ``confirm`` flag so only code can approve actions."""
-    if not arguments:
-        return {}
-    return {k: v for k, v in arguments.items() if k != "confirm"}
 
 
 def classify_tool_tier(
