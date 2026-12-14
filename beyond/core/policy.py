@@ -23,6 +23,7 @@ _UNTRUSTED_TAINT_SOURCES = frozenset(
     {TaintSource.WEB, TaintSource.EXTERNAL_FILE, TaintSource.MCP}
 )
 _VALID_TIERS = frozenset({0, 1, 2})
+_ALWAYS_CONFIRM_TOOLS = frozenset({"delete_file", "close_window"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,11 +55,30 @@ def _is_tainted(taint: TaintSource | bool) -> bool:
     return True
 
 
-def _strip_llm_confirm(args: Mapping[str, Any] | None) -> dict[str, Any]:
+def strip_llm_confirm(args: Mapping[str, Any] | None) -> dict[str, Any]:
     """Return a shallow copy of ``args`` with any LLM-supplied ``confirm`` removed."""
     if args is None:
         return {}
     return {key: value for key, value in args.items() if key != "confirm"}
+
+
+def resolve_effective_tier(
+    tool_name: str,
+    tier: int,
+    args: Mapping[str, Any] | None = None,
+) -> int:
+    """Resolve argument-level tier overrides for a tool invocation."""
+    name = tool_name.strip().lower()
+    clean_args = args or {}
+
+    if name in _ALWAYS_CONFIRM_TOOLS:
+        return 2
+    if name == "system_power":
+        action = str(clean_args.get("action", "")).strip().lower()
+        return 1 if action == "lock" else 2
+    if name == "move_file":
+        return 2 if bool(clean_args.get("overwrite", False)) else tier
+    return tier
 
 
 def decide(
@@ -74,7 +94,7 @@ def decide(
     Any LLM-supplied ``args["confirm"]`` is stripped and ignored; only the
     code-controlled ``confirmed`` boolean may satisfy a confirmation gate.
     """
-    _strip_llm_confirm(args)
+    clean_args = strip_llm_confirm(args)
     tainted = _is_tainted(taint)
     is_confirmed = confirmed is True
 
@@ -106,7 +126,9 @@ def decide(
             tainted=tainted,
         )
 
-    if tier == 0:
+    eff_tier = resolve_effective_tier(tool_name, tier, clean_args)
+
+    if eff_tier == 0:
         return PolicyDecision(
             allowed=True,
             require_confirm=False,
@@ -115,7 +137,7 @@ def decide(
             tainted=tainted,
         )
 
-    if tier == 1:
+    if eff_tier == 1:
         if tainted and not is_confirmed:
             return PolicyDecision(
                 allowed=False,
@@ -140,7 +162,7 @@ def decide(
             tainted=tainted,
         )
 
-    # tier == 2
+    # eff_tier == 2
     if is_confirmed:
         return PolicyDecision(
             allowed=True,

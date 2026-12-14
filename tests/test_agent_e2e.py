@@ -9,8 +9,8 @@ from typing import Any
 
 from beyond.agent.loop import AgentLoop, TurnResult
 from beyond.core.events import EventBus, TurnCompleted
-from beyond.core.policy import TaintSource, decide
-from beyond.tools.meta import ToolDispatcher, ToolMeta, tool
+from beyond.core.policy import TaintSource
+from beyond.tools.meta import ToolDispatcher, tool
 
 
 class _ScriptedChatLLM:
@@ -54,20 +54,8 @@ class _LoopGuard:
         return True, ""
 
 
-def _policy_fn(tool_name: str, args: dict[str, Any], *, meta: ToolMeta | None, taint: Any, confirmed: bool) -> Any:
-    """Bridge ToolDispatcher policy hook to beyond.core.policy.decide."""
-    return decide(
-        tool_name,
-        tier=meta.tier if meta is not None else -1,
-        group=meta.group if meta is not None else "",
-        args=args,
-        taint=taint if taint is not None else TaintSource.NONE,
-        confirmed=confirmed,
-    )
-
-
 def _make_dispatcher(tool_fns: list[Callable[..., Any]], bus: EventBus | None = None) -> ToolDispatcher:
-    return ToolDispatcher({fn.__name__: fn for fn in tool_fns}, policy_fn=_policy_fn, bus=bus)
+    return ToolDispatcher({fn.__name__: fn for fn in tool_fns}, bus=bus)
 
 
 def test_01_pure_chat_zero_tools() -> None:

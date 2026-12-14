@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from beyond.knowledge import KnowledgeBase
 from beyond.memory import MemoryStore
-from beyond.router import select_tools
+from beyond.agent.router import select_tools
 from beyond.safety import is_yes_confirmation, strip_llm_confirm
 
 

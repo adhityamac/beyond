@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import inspect
 import time
-from dataclasses import FrozenInstanceError, dataclass
+from dataclasses import FrozenInstanceError
 
 import pytest
 
 from beyond.core.events import EventBus, ToolExecuted
+from beyond.core.policy import PolicyDecision, TaintSource, decide
 from beyond.core.types import ToolResult
 from beyond.tools.meta import ToolDispatcher, ToolMeta, get_tool_meta, tool
 
@@ -89,9 +90,18 @@ def test_dispatcher_strips_llm_confirm_before_policy_and_execution() -> None:
         seen_fn_kwargs.append(dict(kwargs))
         return f"deleted {path}"
 
-    def policy(name: str, args: dict[str, object], *, confirmed: bool) -> str:
+    def policy(
+        name: str, args: dict[str, object], *, meta: ToolMeta | None, taint: object, confirmed: bool
+    ) -> PolicyDecision:
         seen_policy_args.append(dict(args))
-        return "confirm_required" if not confirmed else "allow"
+        return decide(
+            name,
+            tier=meta.tier if meta is not None else -1,
+            group=meta.group if meta is not None else "",
+            args=args,
+            taint=taint,  # type: ignore[arg-type]
+            confirmed=confirmed,
+        )
 
     dispatcher = ToolDispatcher(tools={"delete_item": delete_item}, policy_fn=policy)
 
@@ -139,23 +149,31 @@ def test_dispatcher_default_tier2_confirmation_gate() -> None:
 
 
 def test_dispatcher_policy_block_with_decision_object_and_taint() -> None:
-    @dataclass
-    class Decision:
-        allowed: bool
-        require_confirm: bool = False
-        reason: str = ""
-
     @tool(tier=1, group="net")
     def send_msg(body: str) -> str:
         return body
 
     captured_taint: list[object] = []
 
-    def policy(name: str, args: dict[str, object], *, taint: object) -> Decision:
+    def policy(
+        name: str, args: dict[str, object], *, meta: ToolMeta | None, taint: object, confirmed: bool
+    ) -> PolicyDecision:
         captured_taint.append(taint)
         if taint == "untrusted":
-            return Decision(allowed=False, reason="Blocked tainted call.")
-        return Decision(allowed=True)
+            return PolicyDecision(
+                allowed=False,
+                require_confirm=False,
+                tier=meta.tier if meta else 1,
+                reason="Blocked tainted call.",
+                tainted=True,
+            )
+        return PolicyDecision(
+            allowed=True,
+            require_confirm=False,
+            tier=meta.tier if meta else 1,
+            reason="ok",
+            tainted=False,
+        )
 
     bus = EventBus()
     events: list[ToolExecuted] = []
@@ -220,3 +238,43 @@ def test_dispatcher_catches_tool_exception_and_preserves_tool_result() -> None:
 
     direct = dispatcher.dispatch("direct_result")
     assert direct == ToolResult(name="direct_result", output="raw", ok=True, untrusted=True)
+
+
+def test_dispatcher_default_policy_escalates_tainted_tier1_and_applies_arg_overrides() -> None:
+    @tool(tier=1, group="files")
+    def move_file(src: str, dst: str, overwrite: bool = False) -> str:
+        return f"moved {src}->{dst} overwrite={overwrite}"
+
+    @tool(tier=2, group="system")
+    def system_power(action: str) -> str:
+        return f"power:{action}"
+
+    dispatcher = ToolDispatcher(tools={"move_file": move_file, "system_power": system_power})
+
+    # Untainted move_file without overwrite is Tier 1 -> allowed
+    ok_move = dispatcher.dispatch("move_file", {"src": "a", "dst": "b"})
+    assert ok_move.ok is True
+
+    # Tainted move_file escalates to confirm_required
+    tainted_move = dispatcher.dispatch(
+        "move_file", {"src": "a", "dst": "b"}, taint=TaintSource.WEB
+    )
+    assert tainted_move.ok is False
+    assert tainted_move.output.startswith("CONFIRM_REQUIRED:")
+
+    # Untainted move_file with overwrite=True overrides to Tier 2 -> confirm_required
+    overwrite_move = dispatcher.dispatch(
+        "move_file", {"src": "a", "dst": "b", "overwrite": True}
+    )
+    assert overwrite_move.ok is False
+    assert overwrite_move.output.startswith("CONFIRM_REQUIRED:")
+
+    # system_power(action="lock") overrides to Tier 1 -> allowed when untainted
+    lock_res = dispatcher.dispatch("system_power", {"action": "lock"})
+    assert lock_res.ok is True
+    assert lock_res.output == "power:lock"
+
+    # system_power(action="shutdown") remains Tier 2 -> confirm_required
+    shutdown_res = dispatcher.dispatch("system_power", {"action": "shutdown"})
+    assert shutdown_res.ok is False
+    assert shutdown_res.output.startswith("CONFIRM_REQUIRED:")

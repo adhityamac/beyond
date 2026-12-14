@@ -10,10 +10,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from beyond.core.events import EventBus, ToolExecuted
+from beyond.core.policy import PolicyDecision, TaintSource, decide, strip_llm_confirm
 from beyond.core.types import ToolResult
 
 _VALID_TIERS = (0, 1, 2)
 _META_ATTR = "_tool_meta"
+
+PolicyFn = Callable[..., PolicyDecision]
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,33 +68,13 @@ def get_tool_meta(fn: Callable[..., Any]) -> ToolMeta | None:
     return meta if isinstance(meta, ToolMeta) else None
 
 
-def _call_with_accepted_kwargs(
-    fn: Callable[..., Any],
-    positional: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> Any:
-    """Invoke ``fn`` passing only keyword arguments its signature accepts."""
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return fn(*positional)
-
-    params = sig.parameters
-    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-    if has_var_kw:
-        return fn(*positional, **kwargs)
-
-    accepted = {k: v for k, v in kwargs.items() if k in params}
-    return fn(*positional, **accepted)
-
-
 class ToolDispatcher:
     """Dispatches tool calls with argument sanitization, policy, timeout, and audit."""
 
     def __init__(
         self,
         tools: Mapping[str, Callable[..., Any]],
-        policy_fn: Callable[..., Any] | None = None,
+        policy_fn: PolicyFn | None = None,
         audit_fn: Callable[..., Any] | None = None,
         bus: EventBus | None = None,
         default_timeout: float = 10.0,
@@ -122,7 +105,7 @@ class ToolDispatcher:
             self._record(tool_name, "unknown", "unknown", result, started)
             return result
 
-        clean_args = {k: v for k, v in (args or {}).items() if k != "confirm"}
+        clean_args = strip_llm_confirm(args)
         meta = get_tool_meta(fn)
         tier_str = str(meta.tier) if meta is not None else "unknown"
         timeout = meta.timeout if meta is not None else self._default_timeout
@@ -151,88 +134,34 @@ class ToolDispatcher:
         taint: Any,
         confirmed: bool,
     ) -> tuple[str, ToolResult | None]:
-        if self._policy_fn is None:
-            if meta is not None and meta.tier == 2 and not confirmed:
-                return (
-                    "confirm_required",
-                    ToolResult(
-                        name=tool_name,
-                        ok=False,
-                        output=f"CONFIRM_REQUIRED: Confirmation required to run '{tool_name}'.",
-                    ),
-                )
-            return "allow", None
-
-        verdict = _call_with_accepted_kwargs(
-            self._policy_fn,
-            (tool_name, clean_args),
-            {"meta": meta, "taint": taint, "confirmed": confirmed},
-        )
-        return self._interpret_policy_verdict(tool_name, verdict, confirmed)
-
-    def _interpret_policy_verdict(
-        self,
-        tool_name: str,
-        verdict: Any,
-        confirmed: bool,
-    ) -> tuple[str, ToolResult | None]:
-        if verdict is None or verdict is True:
-            return "allow", None
-
-        if verdict is False:
-            return (
-                "deny",
-                ToolResult(
-                    name=tool_name,
-                    ok=False,
-                    output=f"Policy blocked tool '{tool_name}'.",
-                ),
+        resolved_taint = TaintSource.NONE if taint is None else taint
+        if self._policy_fn is not None:
+            decision = self._policy_fn(
+                tool_name,
+                clean_args,
+                meta=meta,
+                taint=resolved_taint,
+                confirmed=confirmed,
+            )
+        else:
+            decision = decide(
+                tool_name,
+                tier=meta.tier if meta is not None else -1,
+                group=meta.group if meta is not None else "",
+                args=clean_args,
+                taint=resolved_taint,
+                confirmed=confirmed,
             )
 
-        if isinstance(verdict, str):
-            norm = verdict.strip().lower()
-            if norm == "allow":
-                return "allow", None
-            if norm in ("confirm_required", "require_confirm"):
-                if confirmed:
-                    return "allow", None
-                return (
-                    "confirm_required",
-                    ToolResult(
-                        name=tool_name,
-                        ok=False,
-                        output=f"CONFIRM_REQUIRED: Confirmation required to run '{tool_name}'.",
-                    ),
-                )
-            return (
-                "deny",
-                ToolResult(
-                    name=tool_name,
-                    ok=False,
-                    output=f"Policy blocked tool '{tool_name}': {verdict}",
-                ),
-            )
-
-        reason = str(getattr(verdict, "reason", "") or "")
-        verdict_decision = str(getattr(verdict, "decision", "") or "").strip().lower()
-        require_confirm = bool(
-            getattr(verdict, "require_confirm", False)
-            or verdict_decision in ("confirm_required", "require_confirm")
-        )
-        if require_confirm:
-            if confirmed:
-                return "allow", None
-            msg = reason or f"Confirmation required to run '{tool_name}'."
+        if decision.require_confirm and not confirmed:
+            msg = decision.reason or f"Confirmation required to run '{tool_name}'."
             return (
                 "confirm_required",
                 ToolResult(name=tool_name, ok=False, output=f"CONFIRM_REQUIRED: {msg}"),
             )
-
-        allowed = getattr(verdict, "allowed", True)
-        if not allowed or verdict_decision in ("deny", "block"):
-            msg = reason or f"Policy blocked tool '{tool_name}'."
+        if not decision.allowed:
+            msg = decision.reason or f"Policy blocked tool '{tool_name}'."
             return "deny", ToolResult(name=tool_name, ok=False, output=msg)
-
         return "allow", None
 
     def _execute_with_timeout(
