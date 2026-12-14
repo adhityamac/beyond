@@ -63,6 +63,7 @@ class VoiceActivityDetector:
         self._input_names: set[str] = set()
         self._v4_mode = False
         self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros((1, self._context_size()), dtype=np.float32)
         self._h = np.zeros((2, 1, 64), dtype=np.float32)
         self._c = np.zeros((2, 1, 64), dtype=np.float32)
 
@@ -107,12 +108,17 @@ class VoiceActivityDetector:
     def reset(self) -> None:
         """Reset ONNX recurrent hidden state."""
         self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros((1, self._context_size()), dtype=np.float32)
         self._h = np.zeros((2, 1, 64), dtype=np.float32)
         self._c = np.zeros((2, 1, 64), dtype=np.float32)
 
     def _window_size(self) -> int:
         """Return Silero VAD window size in samples for the configured sample rate."""
         return 256 if self.sample_rate == 8000 else 512
+
+    def _context_size(self) -> int:
+        """Return Silero VAD v5 context prefix length in samples."""
+        return 32 if self.sample_rate == 8000 else 64
 
     def _run_onnx_window(self, window: np.ndarray) -> float:
         """Run a single fixed-size window through the ONNX session."""
@@ -127,8 +133,13 @@ class VoiceActivityDetector:
                 "sr": sr,
             }
         else:
+            ctx_len = self._context_size()
+            if self._context.shape[1] != ctx_len:
+                self._context = np.zeros((1, ctx_len), dtype=np.float32)
+            frame_with_ctx = np.concatenate([self._context, frame], axis=1)
+            self._context = frame_with_ctx[:, -ctx_len:]
             feed = {
-                "input": frame,
+                "input": frame_with_ctx,
                 "state": self._state,
                 "sr": sr,
             }
