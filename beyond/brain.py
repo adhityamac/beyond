@@ -194,6 +194,14 @@ class BeyondBrain:
         )
         self.max_tool_rounds = self._session.max_tool_rounds
 
+    @property
+    def _pending_confirmation(self) -> tuple[str, dict[str, Any], float] | None:
+        return self._session._pending_confirmation
+
+    @_pending_confirmation.setter
+    def _pending_confirmation(self, value: tuple[str, dict[str, Any], float] | None) -> None:
+        self._session._pending_confirmation = value
+
     def _audit(
         self,
         *,

@@ -118,11 +118,11 @@ class ToolDispatcher:
             confirmed=confirmed,
         )
         if block_result is not None:
-            self._record(tool_name, tier_str, decision, block_result, started)
+            self._record(tool_name, tier_str, decision, block_result, started, clean_args)
             return block_result
 
         decision, result = self._execute_with_timeout(fn, tool_name, clean_args, timeout)
-        self._record(tool_name, tier_str, decision, result, started)
+        self._record(tool_name, tier_str, decision, result, started, clean_args)
         return result
 
     def _check_policy(
@@ -209,10 +209,11 @@ class ToolDispatcher:
         decision: str,
         result: ToolResult,
         started: float,
+        args: dict[str, Any] | None = None,
     ) -> None:
         duration_ms = int((time.monotonic() - started) * 1000)
         if self._audit_fn is not None:
-            self._call_audit(tool_name, tier, decision, result, duration_ms)
+            self._call_audit(tool_name, tier, decision, result, duration_ms, args)
         if self._bus is not None:
             self._bus.publish(
                 ToolExecuted(
@@ -230,9 +231,11 @@ class ToolDispatcher:
         decision: str,
         result: ToolResult,
         duration_ms: int,
+        args: dict[str, Any] | None = None,
     ) -> None:
         payload = {
             "tool_name": tool_name,
+            "args": args or {},
             "tier": tier,
             "decision": decision,
             "ok": result.ok,

@@ -22,7 +22,7 @@ from beyond.memory_helpers import (
     select_top_relevant,
 )
 from beyond.ports import Embedder
-from beyond.safety.redact import redact_text, sanitize_args, scrub_secrets
+from beyond.safety.redact import redact_text
 from beyond.vector_store import (
     backup_sqlite,
     close_wal_sqlite,
@@ -270,60 +270,6 @@ class MemoryStore:
         with self._lock:
             self._ensure_open()
             return fetch_recent_audit(self._conn, limit)
-
-    def log_audit(
-        self,
-        *,
-        tool: str,
-        args: Mapping[str, Any] | None = None,
-        tier: str,
-        decision: str,
-        reason: str = "",
-        result_summary: str = "",
-    ) -> int:
-        """Record a tool execution or decision in the ``audit`` table with secrets scrubbed."""
-        ts = _utc_now()
-        args_json = sanitize_args(args)
-        clean_reason = scrub_secrets(str(reason or ""))[:500]
-        clean_summary = scrub_secrets(str(result_summary or ""))[:500]
-
-        with self._lock:
-            self._ensure_open()
-            cursor = self._conn.execute(
-                """
-                INSERT INTO audit (
-                    ts, tool, args_json, tier, decision, reason, result_summary
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    ts,
-                    str(tool),
-                    args_json,
-                    str(tier),
-                    str(decision),
-                    clean_reason,
-                    clean_summary,
-                ),
-            )
-            self._conn.commit()
-            return int(cursor.lastrowid)
-
-    def recent_audit(self, limit: int = 20) -> list[dict[str, Any]]:
-        """Return up to ``limit`` most recent rows from ``audit``, newest first."""
-        if limit <= 0:
-            return []
-        with self._lock:
-            self._ensure_open()
-            rows = self._conn.execute(
-                """
-                SELECT id, ts, tool, args_json, tier, decision, reason, result_summary
-                FROM audit
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (int(limit),),
-            ).fetchall()
-            return [dict(row) for row in rows]
 
     def close(self) -> None:
         """Checkpoint WAL and close the underlying SQLite database connection."""

@@ -18,36 +18,11 @@ from beyond.core.events import (
     EventBus,
     TurnToken,
 )
-from beyond.core.policy import TaintSource, decide
+from beyond.fastpath import try_fastpath
 from beyond.safety import ActionTier, classify_tool_tier, is_yes_confirmation, strip_llm_confirm
-from beyond.tools.meta import ToolDispatcher, ToolMeta
+from beyond.tools.meta import ToolDispatcher
 
 __all__ = ["AgentSession"]
-
-
-def _policy_bridge(
-    tool_name: str,
-    args: dict[str, Any],
-    *,
-    meta: ToolMeta | None,
-    taint: Any,
-    confirmed: bool,
-) -> Any:
-    """Bridge ToolDispatcher policy checks to ``beyond.core.policy.decide``."""
-    if meta is not None:
-        tier = meta.tier
-        group = meta.group
-    else:
-        tier = 2 if classify_tool_tier(tool_name, args) == ActionTier.CONFIRM_REQUIRED else 0
-        group = "general"
-    return decide(
-        tool_name,
-        tier=tier,
-        group=group,
-        args=args,
-        taint=taint if taint is not None else TaintSource.NONE,
-        confirmed=confirmed,
-    )
 
 
 class AgentSession:
@@ -85,7 +60,6 @@ class AgentSession:
         self._pending_confirmation: tuple[str, dict[str, Any], float] | None = None
         self.dispatcher = ToolDispatcher(
             self.tools,
-            policy_fn=_policy_bridge,
             audit_fn=self._on_dispatch_audit,
             bus=bus,
         )
@@ -112,21 +86,51 @@ class AgentSession:
         if self.bus is not None:
             self.bus.publish(event)
 
+    def _audit(
+        self,
+        *,
+        tool: str,
+        args: dict[str, Any] | None,
+        tier: str,
+        decision: str,
+        reason: str = "",
+        result_summary: str = "",
+    ) -> None:
+        log_fn = getattr(self.memory, "log_audit", None)
+        if not callable(log_fn):
+            return
+        if decision == "allow":
+            decision = "denied" if "access denied" in output.lower() else "allowed"
+        try:
+            log_fn(
+                tool=tool,
+                args=args,
+                tier=tier,
+                decision=decision,
+                reason=reason,
+                result_summary=result_summary,
+            )
+        except Exception:
+            pass
+
     def _on_dispatch_audit(
         self,
         tool_name: str,
         tier: str,
         decision: str,
         output: str,
+        args: dict[str, Any] | None = None,
         **_: Any,
     ) -> None:
         log_fn = getattr(self.memory, "log_audit", None)
         if not callable(log_fn):
             return
+        if decision == "allow":
+            decision = "denied" if "access denied" in output.lower() else "allowed"
         try:
             log_fn(
                 tool=tool_name,
-                args={},
+                args=args or {},
                 tier=tier,
                 decision=decision,
                 reason="",
@@ -153,14 +157,24 @@ class AgentSession:
         pending_name, pending_args, requested_at = self._pending_confirmation  # type: ignore[misc]
         self._pending_confirmation = None
         timeout_s = float(getattr(self.config, "confirm_timeout_s", 20.0))
+        tier_val = classify_tool_tier(pending_name, pending_args).value
         approved = False
         if time.monotonic() - requested_at > timeout_s:
             reply = "Confirmation timed out. Action cancelled."
+            self._audit(
+                tool=pending_name,
+                args=pending_args,
+                tier=tier_val,
+                decision="timeout",
+                reason="confirmation timed out",
+                result_summary=reply,
+            )
         elif is_yes_confirmation(user_text):
             approved = True
             fn = self.tools.get(pending_name)
             if fn is None:
                 reply = f"Unknown tool {pending_name}."
+                decision, reason = "denied", "unknown tool"
             else:
                 try:
                     sig = inspect.signature(fn)
@@ -170,10 +184,29 @@ class AgentSession:
                         else dict(pending_args)
                     )
                     reply = str(fn(**call_args))
+                    decision = "denied" if "access denied" in reply.lower() else "confirmed"
+                    reason = "sandbox or policy denial" if decision == "denied" else "user confirmed"
                 except Exception as exc:
                     reply = f"Tool error: {exc}"
+                    decision, reason = "error", str(exc)
+            self._audit(
+                tool=pending_name,
+                args=pending_args,
+                tier=tier_val,
+                decision=decision,
+                reason=reason,
+                result_summary=reply,
+            )
         else:
             reply = "Cancelled."
+            self._audit(
+                tool=pending_name,
+                args=pending_args,
+                tier=tier_val,
+                decision="cancelled",
+                reason="user declined confirmation",
+                result_summary=reply,
+            )
 
         self._emit_event(ConfirmationResolved(tool_name=pending_name, approved=approved))
         self._emit_event(TurnToken(text=reply, role="assistant", done=True))
@@ -191,6 +224,25 @@ class AgentSession:
 
         if self._pending_confirmation is not None:
             return self._handle_pending_confirmation(history, user_text)
+
+        apps_cfg = getattr(self.config, "apps", None)
+        allowed_apps = apps_cfg.keys() if isinstance(apps_cfg, dict) else None
+        fast = try_fastpath(user_text, self.tools, allowed_apps=allowed_apps)
+        if fast is not None:
+            self._audit(
+                tool=fast.tool,
+                args=fast.args,
+                tier=ActionTier.SAFE_AUTO.value,
+                decision="fastpath",
+                reason="deterministic fast-path match",
+                result_summary=fast.reply,
+            )
+            self._emit_event(TurnToken(text=fast.reply, role="assistant", done=True))
+            self._emit_state("speaking")
+            self.speaker.say(fast.reply)
+            self._emit_state("idle")
+            history.append({"role": "assistant", "content": fast.reply})
+            return fast.reply
 
         routed_tools = select_tools(user_text, self.tools) if self.tools_enabled else []
         max_history = getattr(self.config, "max_history", 20)
