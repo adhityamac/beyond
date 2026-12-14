@@ -9,6 +9,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from beyond.config_extras import (
+    EXTRA_KNOWN_KEYS,
+    apply_extra_config,
+    parse_scalar as _parse_scalar,
+    resolve_path as _resolve_path,
+)
+
 __all__ = ["DEFAULT_APPS", "DEFAULT_SEARCH_DIRS", "BeyondConfig", "load_config"]
 
 DEFAULT_APPS: dict[str, str] = {
@@ -18,11 +25,6 @@ DEFAULT_APPS: dict[str, str] = {
 }
 DEFAULT_SEARCH_DIRS: tuple[str, ...] = ("Desktop", "Documents", "Downloads")
 
-_TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
-_FALSE_STRINGS = frozenset({"0", "false", "no", "off"})
-_VALID_TTS_ENGINES = frozenset({"auto", "local", "edge", "sapi"})
-_VALID_VRAM_PROFILES = frozenset({"standard", "high-vram"})
-
 
 def _default_base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
@@ -31,60 +33,6 @@ def _default_base_dir() -> Path:
 def _resolve_search_dirs(raw_dirs: tuple[str, ...] | list[str]) -> tuple[Path, ...]:
     home = Path.home()
     return tuple(home / str(entry) for entry in raw_dirs if str(entry).strip())
-
-
-def _parse_bool(value: Any, *, key: str) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        norm = value.strip().lower()
-        if norm in _TRUE_STRINGS:
-            return True
-        if norm in _FALSE_STRINGS:
-            return False
-    raise ValueError(f"Invalid boolean value for {key}: {value!r}")
-
-
-def _parse_positive_int(value: Any, *, key: str) -> int:
-    num = int(value)
-    if num < 1:
-        raise ValueError(f"{key} must be a positive integer, got {value!r}")
-    return num
-
-
-def _parse_speech_rms(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, str) and (not value.strip() or value.strip().lower() == "none"):
-        return None
-    num = float(value)
-    return num if num > 0.0 else None
-
-
-def _resolve_path(raw: str | Path, base_dir: Path) -> Path:
-    p = Path(raw)
-    return p if p.is_absolute() else base_dir / p
-
-
-def _parse_optional_path(value: Any, base_dir: Path) -> Path | None:
-    if value is None:
-        return None
-    raw = str(value).strip()
-    return None if (not raw or raw.lower() == "none") else _resolve_path(raw, base_dir)
-
-
-def _parse_choice(value: Any, *, key: str, valid: frozenset[str]) -> str:
-    norm = str(value).strip().lower()
-    if norm not in valid:
-        raise ValueError(f"Invalid {key}: {value!r} (expected one of: {', '.join(sorted(valid))})")
-    return norm
-
-
-def _parse_vad_threshold(value: Any, *, key: str) -> float:
-    num = float(value)
-    if not 0.0 <= num <= 1.0:
-        raise ValueError(f"{key} must be between 0.0 and 1.0, got {value!r}")
-    return num
 
 
 @dataclass(slots=True)
@@ -132,34 +80,17 @@ class BeyondConfig:
     memory_json_path: Path = field(default_factory=lambda: _default_base_dir() / "memory.json")
     memory_db_path: Path = field(default_factory=lambda: _default_base_dir() / "memory.db")
     knowledge_db_path: Path = field(default_factory=lambda: _default_base_dir() / "beyond_knowledge.db")
-
-
-def _parse_scalar(kind: str, val: Any, key: str, base: Path) -> Any:
-    if kind == "str":
-        return str(val)
-    if kind == "str_strip":
-        return str(val).strip()
-    if kind == "int":
-        return int(val)
-    if kind == "float":
-        return float(val)
-    if kind == "pos_int":
-        return _parse_positive_int(val, key=key)
-    if kind == "bool":
-        return _parse_bool(val, key=key)
-    if kind == "rms":
-        return _parse_speech_rms(val)
-    if kind == "opt_path":
-        return _parse_optional_path(val, base)
-    if kind == "req_path":
-        return _resolve_path(str(val).strip(), base)
-    if kind == "tts":
-        return _parse_choice(val, key=key, valid=_VALID_TTS_ENGINES)
-    if kind == "vram":
-        return _parse_choice(val, key=key, valid=_VALID_VRAM_PROFILES)
-    if kind == "vad_thresh":
-        return _parse_vad_threshold(val, key=key)
-    raise ValueError(f"Unknown parser kind: {kind}")
+    cloud_url: str = ""
+    cloud_model: str = ""
+    cloud_api_key: str = ""
+    browser_enabled: bool = True
+    connectors_enabled: bool = True
+    server_enabled: bool = True
+    server_port: int = 8765
+    telegram_enabled: bool = True
+    telegram_token: str = ""
+    telegram_chat_id: str = ""
+    voice_fx: float = 0.0
 
 
 # (toml_key, env_key, config_attr, toml_kind, env_kind)
@@ -200,6 +131,7 @@ _SCALAR_FIELDS: tuple[tuple[str, str, str, str, str], ...] = (
 
 _KNOWN_TOP_LEVEL_KEYS = frozenset(
     {k for k, *_ in _SCALAR_FIELDS}
+    | EXTRA_KNOWN_KEYS
     | {"model", "briefing_times", "allowed_search_dirs", "knowledge_dirs", "apps", "routines", "mcp_servers"}
 )
 
@@ -291,5 +223,6 @@ def load_config(
     for _toml_key, env_key, attr, _toml_kind, env_kind in _SCALAR_FIELDS:
         if env_key in env_map and env_map[env_key].strip():
             setattr(cfg, attr, _parse_scalar(env_kind, env_map[env_key], env_key, resolved_base))
+    apply_extra_config(cfg, toml_data, env_map, resolved_base)
 
     return cfg

@@ -23,12 +23,18 @@ from beyond.app_helpers import (
     start_tray,
 )
 from beyond.app_wiring import build_job_manager, build_speech_input, load_runtime_plugins
-from beyond.app_wiring_extras import build_llm_adapter, env_flag, wire_optional_subsystems
+from beyond.app_wiring_extras import (
+    build_extra_runtime_tools,
+    build_llm_adapter,
+    env_flag,
+    wire_optional_subsystems,
+)
 from beyond.brain import detect_capabilities, pick_model
 from beyond.cli import parse_args
 from beyond.config import load_config
 from beyond.core.events import EventBus
 from beyond.knowledge import KnowledgeBase
+from beyond.learning import FeedbackStore
 from beyond.logging_setup import setup_logging
 from beyond.memory import MemoryStore, make_memory_tools
 from beyond.plugins.mcp_bridge import load_mcp_tools
@@ -70,10 +76,7 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
     tools_enabled, think_off = detect_capabilities(model)
     print(f"Model: {model}   tools={tools_enabled}   think_off={think_off}")
     if not tools_enabled:
-        print(
-            "WARNING: this model build has no tool-calling support, so tools are off. "
-            "Chat works, but for tools use the official one:  ollama pull qwen3.5:4b"
-        )
+        print("WARNING: model build has no tool-calling support, so tools are off. Use: ollama pull qwen3.5:4b")
 
     try:
         ollama.generate(model=model, keep_alive=config.keep_alive)
@@ -141,6 +144,8 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
         if mcp_servers := getattr(config, "mcp_servers", None):
             mcp_clients, mcp_tools = load_mcp_tools(mcp_servers)
         plugin_tools, plugin_policy_fn = load_runtime_plugins(config, logger)
+        feedback_store = FeedbackStore()
+        research_tools = build_extra_runtime_tools(feedback_store=feedback_store)
         tools = build_tool_registry(
             apps=config.apps,
             allowed_dirs=config.allowed_search_dirs,
@@ -151,6 +156,7 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             vision_model=config.model,
             proactive_tools=make_proactive_tools(proactive_engine),
             knowledge_tools=make_knowledge_tools(kb, config.knowledge_dirs),
+            research_tools=research_tools,
             extra_tools={**mcp_tools, **plugin_tools},
             browser_enabled=env_flag("BEYOND_BROWSER_ENABLED", default=bool(getattr(config, "browser_enabled", False))),
             connectors_enabled=env_flag("BEYOND_CONNECTORS_ENABLED", default=bool(getattr(config, "connectors_enabled", False))),
@@ -158,20 +164,14 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
         local_llm = OllamaLLMAdapter(model=model, num_ctx=8192, keep_alive=config.keep_alive)
         llm = build_llm_adapter(local_llm, hybrid_cls=HybridLLMAdapter, config=config)
         brain = AgentSession(
-            llm=llm,
-            config=config,
-            memory=memory,
-            speaker=speaker,
-            tools=tools,
-            tools_enabled=tools_enabled,
-            think_off=think_off,
-            bus=event_bus,
-            on_state=on_state,
-            max_tool_rounds=getattr(config, "max_tool_rounds", 10),
+            llm=llm, config=config, memory=memory, speaker=speaker, tools=tools,
+            tools_enabled=tools_enabled, think_off=think_off, bus=event_bus,
+            on_state=on_state, max_tool_rounds=getattr(config, "max_tool_rounds", 10),
             policy_fn=plugin_policy_fn,
         )
         trace_store, local_server, telegram_bridge = wire_optional_subsystems(
-            event_bus=event_bus, brain=brain, memory=memory, config=config, model=model, logger=logger
+            event_bus=event_bus, brain=brain, memory=memory, config=config,
+            model=model, logger=logger, feedback_store=feedback_store,
         )
 
         keyboard.add_hotkey("esc", speaker.interrupt)

@@ -6,19 +6,58 @@ import os
 import threading
 from typing import Any
 
+from beyond.agent.a2a import A2ARegistry
 from beyond.core.events import EventBus, ToolExecuted, TurnCompleted
+from beyond.learning import FeedbackStore
 from beyond.plugins.telegram_bridge import TelegramBridge
 from beyond.server import BeyondLocalServer
+from beyond.tools.research_tools import make_research_tools
 from beyond.traces import TraceStore
 
 __all__ = [
+    "build_extra_runtime_tools",
     "build_llm_adapter",
     "build_optional_server",
     "build_optional_telegram",
     "env_flag",
+    "sync_voice_fx_env",
     "wire_optional_subsystems",
     "wire_turn_tracing",
 ]
+
+
+def _default_search_fn(query: str) -> str:
+    try:
+        from ddgs import DDGS  # type: ignore[import-not-found]
+    except ImportError:
+        return f"Search unavailable for: {query}"
+    try:
+        results = DDGS().text(query, max_results=3)
+        return "\n".join(
+            f"- {r.get('title', '')}: {r.get('body', '')} ({r.get('href', '')})"
+            for r in results
+        ) or f"No results for: {query}"
+    except Exception as exc:
+        return f"Search error: {exc}"
+
+
+def sync_voice_fx_env(config: Any) -> None:
+    """Propagate configured ``voice_fx`` into ``BEYOND_VOICE_FX`` when unset."""
+    if "BEYOND_VOICE_FX" not in os.environ and hasattr(config, "voice_fx"):
+        os.environ["BEYOND_VOICE_FX"] = str(float(getattr(config, "voice_fx", 0.0)))
+
+
+def build_extra_runtime_tools(
+    *,
+    feedback_store: FeedbackStore,
+    a2a_registry: A2ARegistry | None = None,
+) -> tuple[Any, ...]:
+    """Build deep-research, feedback, and A2A delegation tools."""
+    return make_research_tools(
+        search_fn=_default_search_fn,
+        feedback_store=feedback_store,
+        a2a_registry=a2a_registry,
+    )
 
 
 def env_flag(name: str, *, default: bool = False) -> bool:
@@ -94,6 +133,7 @@ def build_optional_server(
     brain: Any,
     memory: Any,
     trace_store: TraceStore,
+    feedback_store: FeedbackStore | None = None,
     config: Any,
     logger: Any = None,
 ) -> BeyondLocalServer | None:
@@ -116,12 +156,23 @@ def build_optional_server(
     server = BeyondLocalServer(
         on_chat=_on_chat,
         trace_store=trace_store,
+        feedback_store=feedback_store,
         memory=memory,
         port=port,
     )
-    server.start()
+    try:
+        bound_port = server.start()
+    except OSError:
+        server = BeyondLocalServer(
+            on_chat=_on_chat,
+            trace_store=trace_store,
+            feedback_store=feedback_store,
+            memory=memory,
+            port=0,
+        )
+        bound_port = server.start()
     if logger is not None:
-        logger.info("BeyondLocalServer listening on http://127.0.0.1:%d", port)
+        logger.info("BeyondLocalServer listening on http://127.0.0.1:%d", bound_port)
     return server
 
 
@@ -164,12 +215,19 @@ def wire_optional_subsystems(
     config: Any,
     model: str = "",
     logger: Any = None,
+    feedback_store: FeedbackStore | None = None,
 ) -> tuple[TraceStore, BeyondLocalServer | None, TelegramBridge | None]:
     """Attach trace recording and start optional local HTTP HUD and Telegram bridge."""
+    sync_voice_fx_env(config)
     trace_store = TraceStore()
     wire_turn_tracing(event_bus, trace_store, model=model)
     server = build_optional_server(
-        brain=brain, memory=memory, trace_store=trace_store, config=config, logger=logger
+        brain=brain,
+        memory=memory,
+        trace_store=trace_store,
+        feedback_store=feedback_store,
+        config=config,
+        logger=logger,
     )
     telegram = build_optional_telegram(brain=brain, config=config, logger=logger)
     return trace_store, server, telegram

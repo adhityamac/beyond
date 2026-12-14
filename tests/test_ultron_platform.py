@@ -245,3 +245,63 @@ def test_app_wiring_extras_llm_traces_and_cleanup(monkeypatch: pytest.MonkeyPatc
         telegram_bridge=SimpleNamespace(stop=lambda: stopped.append("telegram")),
     )
     assert stopped == ["telegram", "server"]
+
+
+def test_config_extras_toml_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from beyond.config import load_config
+
+    toml_file = tmp_path / "custom.toml"
+    toml_file.write_text(
+        'cloud_url = "https://cloud.example/v1"\n'
+        'cloud_model = "nemotron-test"\n'
+        'browser_enabled = false\n'
+        'connectors_enabled = true\n'
+        'server_enabled = true\n'
+        'server_port = 9123\n'
+        'voice_fx = 0.25\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(config_path=toml_file, base_dir=tmp_path, env={})
+    assert cfg.cloud_url == "https://cloud.example/v1"
+    assert cfg.cloud_model == "nemotron-test"
+    assert cfg.browser_enabled is False
+    assert cfg.connectors_enabled is True
+    assert cfg.server_enabled is True
+    assert cfg.server_port == 9123
+    assert cfg.voice_fx == 0.25
+
+    cfg_env = load_config(
+        config_path=toml_file,
+        base_dir=tmp_path,
+        env={"BEYOND_BROWSER_ENABLED": "1", "BEYOND_VOICE_FX": "0.5"},
+    )
+    assert cfg_env.browser_enabled is True
+    assert cfg_env.voice_fx == 0.5
+
+
+def test_learning_a2a_and_research_tools() -> None:
+    from beyond.agent.a2a import A2ARegistry
+    from beyond.learning import FeedbackStore
+    from beyond.tools.research_tools import make_research_tools
+
+    store = FeedbackStore()
+    a2a = A2ARegistry(http_post_fn=lambda url, payload: {"result": f"remote:{payload['task']}"})
+    a2a.register_remote("coder", description="Remote coder", endpoint="https://example.com/a2a")
+    with pytest.raises(ValueError):
+        a2a.register_remote("bad", description="Local", endpoint="http://127.0.0.1:9999/a2a")
+
+    tools = {fn.__name__: fn for fn in make_research_tools(
+        search_fn=lambda q: f"hits:{q}",
+        feedback_store=store,
+        a2a_registry=a2a,
+    )}
+    assert "deep_research" in tools
+    assert "record_feedback" in tools
+    assert "delegate_agent" in tools
+
+    res = tools["deep_research"]("beyond AI")
+    assert "beyond AI" in res
+    fb = tools["record_feedback"](5, "Prefer concise replies", 1)
+    assert "Recorded feedback #1" in fb
+    assert store.learned_hints() == ["Prefer concise replies"]
+    assert tools["delegate_agent"]("coder", "fix bug") == "remote:fix bug"

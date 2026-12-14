@@ -44,6 +44,7 @@ def build_tool_registry(
     vision_model: str | None = None,
     proactive_tools: Sequence[Callable] = (),
     knowledge_tools: Sequence[Callable] = (),
+    research_tools: Sequence[Callable] = (),
     extra_tools: Mapping[str, Callable] | None = None,
     job_manager: JobManager | None = None,
     uia_backend: UIABackend | None = None,
@@ -98,6 +99,7 @@ def build_tool_registry(
         *memory_tools,
         *proactive_tools,
         *knowledge_tools,
+        *research_tools,
     ]
     if job_manager is not None:
         all_tools.extend(make_job_tools(job_manager, allowed_dirs=allowed_dirs))

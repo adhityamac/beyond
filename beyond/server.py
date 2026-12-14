@@ -11,6 +11,7 @@ import secrets
 import threading
 from typing import Any
 
+from beyond.learning import FeedbackStore
 from beyond.safety.redact import redact_text
 from beyond.traces import TraceStore
 
@@ -63,6 +64,7 @@ class BeyondLocalServer:
         *,
         on_chat: Callable[[str], str] | None = None,
         trace_store: TraceStore | None = None,
+        feedback_store: FeedbackStore | None = None,
         memory: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
@@ -74,6 +76,7 @@ class BeyondLocalServer:
         self.port = int(port)
         self.on_chat = on_chat
         self.trace_store = trace_store or TraceStore()
+        self.feedback_store = feedback_store or FeedbackStore()
         self.memory = memory
         self._token = (
             api_token if api_token is not None else os.environ.get("BEYOND_SERVER_TOKEN", "")
@@ -131,6 +134,8 @@ class BeyondLocalServer:
                         except Exception:
                             items = []
                     self._send_json(HTTPStatus.OK, {"memories": items})
+                elif self.path.startswith("/api/feedback"):
+                    self._send_json(HTTPStatus.OK, parent.feedback_store.summary())
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Not found"})
 
@@ -138,7 +143,7 @@ class BeyondLocalServer:
                 if not parent._authorized(self.headers.get("Authorization", "")):
                     self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Unauthorized"})
                     return
-                if self.path != "/api/chat":
+                if self.path not in {"/api/chat", "/api/feedback"}:
                     self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Not found"})
                     return
                 length = min(65536, max(0, int(self.headers.get("Content-Length", "0") or 0)))
@@ -147,6 +152,13 @@ class BeyondLocalServer:
                     data = json.loads(raw.decode("utf-8"))
                 except Exception:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"detail": "Invalid JSON"})
+                    return
+                if self.path == "/api/feedback":
+                    rating = int((data or {}).get("rating", 1))
+                    note = str((data or {}).get("note", "") or "").strip()
+                    turn_id = int((data or {}).get("turn_id", 0) or 0)
+                    entry = parent.feedback_store.record(rating=rating, note=note, turn_id=turn_id)
+                    self._send_json(HTTPStatus.OK, {"feedback": entry.to_dict()})
                     return
                 text = str((data or {}).get("text", "") or "").strip()
                 if not text:
