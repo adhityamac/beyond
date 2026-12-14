@@ -160,6 +160,7 @@ class KnowledgeBase:
         response = ollama.embed(
             model=self.embed_model,
             input=text,
+            keep_alive="1m",
             options={"num_gpu": 0},
         )
         raw = response.embeddings[0]

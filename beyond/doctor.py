@@ -160,11 +160,19 @@ def _check_ollama_gpu_and_env(
         models = getattr(ps, "models", None)
         if models is None and isinstance(ps, dict):
             models = ps.get("models", [])
-        for m in list(models or []):
+        loaded = list(models or [])
+        if not loaded:
+            lines.append("[WARN] Ollama is idle (no model loaded); run a prompt to verify 100% GPU")
+        for m in loaded:
             name = m.get("model") if isinstance(m, dict) else getattr(m, "model", "model")
             size = int((m.get("size") if isinstance(m, dict) else getattr(m, "size", 0)) or 0)
             vram = int((m.get("size_vram") if isinstance(m, dict) else getattr(m, "size_vram", 0)) or 0)
-            if size > 0 and vram < size:
+            if "embed" in str(name).lower() and vram > 0:
+                ok = False
+                lines.append(
+                    f"[FAIL] Embed model {name} is using {vram / 1e6:.0f} MB VRAM; fix: options={{'num_gpu': 0}}"
+                )
+            elif size > 0 and vram < size:
                 ok = False
                 pct = int(round(100 * vram / size))
                 lines.append(
