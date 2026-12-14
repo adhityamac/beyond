@@ -16,6 +16,7 @@ from beyond.core.events import (
     ConfirmationResolved,
     TurnToken,
 )
+from beyond.fastpath import try_fastpath
 from beyond.router import select_tools
 from beyond.safety import (
     ActionTier,
@@ -361,6 +362,25 @@ class BeyondBrain:
             self._emit_state("idle")
             history.append({"role": "assistant", "content": reply})
             return reply
+
+        apps_cfg = getattr(self.config, "apps", None)
+        allowed_apps = apps_cfg.keys() if isinstance(apps_cfg, dict) else None
+        fast = try_fastpath(user_text, self.tools, allowed_apps=allowed_apps)
+        if fast is not None:
+            self._audit(
+                tool=fast.tool,
+                args=fast.args,
+                tier=ActionTier.SAFE_AUTO.value,
+                decision="fastpath",
+                reason="deterministic fast-path match",
+                result_summary=fast.reply,
+            )
+            self._emit_event(TurnToken(text=fast.reply, role="assistant", done=True))
+            self._emit_state("speaking")
+            self.speaker.say(fast.reply)
+            self._emit_state("idle")
+            history.append({"role": "assistant", "content": fast.reply})
+            return fast.reply
 
         routed_tools = select_tools(user_text, self.tools)
         max_history = getattr(self.config, "max_history", 20)
