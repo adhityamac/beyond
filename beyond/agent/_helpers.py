@@ -6,7 +6,9 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from beyond.core.policy import TaintSource, decide
 from beyond.core.types import Message, ToolCall
+from beyond.safety import ActionTier, classify_tool_tier
 from beyond.tools.meta import ToolDispatcher, ToolMeta, get_tool_meta
 
 
@@ -111,3 +113,27 @@ def to_core_messages(history: Sequence[Mapping[str, Any]]) -> list[Message]:
         )
         for m in history
     ]
+
+
+def session_policy_bridge(
+    tool_name: str,
+    args: dict[str, Any],
+    *,
+    meta: ToolMeta | None,
+    taint: Any,
+    confirmed: bool,
+) -> Any:
+    """Bridge ToolDispatcher policy checks to ``beyond.core.policy.decide``."""
+    if meta is not None:
+        tier, group = meta.tier, meta.group
+    else:
+        tier = 2 if classify_tool_tier(tool_name, args) == ActionTier.CONFIRM_REQUIRED else 0
+        group = "general"
+    return decide(
+        tool_name,
+        tier=tier,
+        group=group,
+        args=args,
+        taint=taint if taint is not None else TaintSource.NONE,
+        confirmed=confirmed,
+    )

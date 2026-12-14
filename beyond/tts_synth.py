@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import concurrent.futures
 import io
 import os
 import subprocess
+import sounddevice as sd
+import threading
 import wave
 from pathlib import Path
 
@@ -180,3 +184,99 @@ def decode_edge_mp3(mp3_bytes: bytes) -> AudioData:
         sample_rate=24000,
     )
     return np.frombuffer(dec.samples, dtype=np.int16).copy(), int(dec.sample_rate)
+
+
+def run_speaker_event_loop(loop: asyncio.AbstractEventLoop, ready: threading.Event) -> None:
+    """Run a background asyncio loop until stopped, cancelling pending tasks on exit."""
+    asyncio.set_event_loop(loop)
+    loop.call_soon(ready.set)
+    try:
+        loop.run_forever()
+    finally:
+        pending_tasks = asyncio.all_tasks(loop)
+        for task in pending_tasks:
+            task.cancel()
+        if pending_tasks:
+            loop.run_until_complete(asyncio.gather(*pending_tasks, return_exceptions=True))
+        loop.close()
+
+
+def synth_edge_sync(
+    cleaned: str,
+    voice: str,
+    rate: str,
+    loop: asyncio.AbstractEventLoop,
+    is_stale,
+    register_future,
+) -> tuple[AudioData | None, bool]:
+    """Run ``fetch_edge_audio`` on ``loop`` with cancellable future tracking."""
+    try:
+        fut = asyncio.run_coroutine_threadsafe(fetch_edge_audio(cleaned, voice, rate), loop)
+        if not register_future(fut):
+            fut.cancel()
+            return None, True
+        try:
+            mp3_bytes = fut.result()
+        finally:
+            register_future(None, expected=fut)
+        if is_stale():
+            return None, True
+        if not mp3_bytes:
+            raise RuntimeError("edge-tts returned empty audio")
+        return decode_edge_mp3(mp3_bytes), False
+    except concurrent.futures.CancelledError:
+        return None, True
+    except Exception as exc:
+        if is_stale():
+            return None, True
+        print(f"[tts error] {exc}; falling back to SAPI")
+        return None, False
+
+
+def default_play(audio: np.ndarray, sample_rate: int) -> None:
+    """Play PCM audio via sounddevice and block until finished."""
+    sd.play(audio, sample_rate)
+    sd.wait()
+
+
+def default_stop() -> None:
+    """Stop active sounddevice playback."""
+    try:
+        sd.stop()
+    except Exception:
+        pass
+
+
+def synth_default_tts(
+    cleaned: str,
+    *,
+    tts_engine: str,
+    local_tts_model: Path | None,
+    local_tts_voices: Path | None,
+    synth_local_fn,
+    synth_edge_fn,
+    synth_sapi_fn,
+    is_stale,
+) -> AudioData | None:
+    """Run default ADR-003 TTS fallback chain: local -> edge -> sapi."""
+    if tts_engine == "sapi":
+        return synth_sapi_fn(cleaned)
+    if tts_engine in ("local", "auto") and (tts_engine == "local" or local_tts_model is not None):
+        try:
+            audio = synth_local_fn(
+                cleaned, model_path=local_tts_model, voices_path=local_tts_voices
+            )
+        except Exception as exc:
+            print(f"[local tts error] {exc}")
+            audio = None
+        if is_stale():
+            return None
+        if audio is not None:
+            return audio
+    if tts_engine in ("edge", "auto"):
+        audio, cancelled = synth_edge_fn(cleaned)
+        if cancelled or is_stale():
+            return None
+        if audio is not None:
+            return audio
+    return None if is_stale() else synth_sapi_fn(cleaned)

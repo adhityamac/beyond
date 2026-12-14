@@ -73,7 +73,7 @@ def test_fastpath_volume_lock_and_allowlisted_apps_bypass_llm(
     def fail_router(*_a: object, **_kw: object):
         raise AssertionError("router.select_tools must not be called on fast-path hit")
 
-    monkeypatch.setattr("beyond.brain.select_tools", fail_router)
+    monkeypatch.setattr("beyond.agent.session.select_tools", fail_router)
 
     calls: list[tuple[str, dict]] = []
 

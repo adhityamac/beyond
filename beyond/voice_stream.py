@@ -157,3 +157,25 @@ def split_sentences(
             sentences.append(tail)
         return sentences, ""
     return sentences, splitter.buffer
+
+
+def stream_sentences(
+    chunks,
+    *,
+    min_chars: int,
+    is_aborted,
+    on_sentence,
+) -> None:
+    """Feed text chunks into ``SentenceSplitter`` and emit sentences until aborted."""
+    splitter = SentenceSplitter(min_chars=min_chars)
+    for chunk in chunks:
+        if is_aborted():
+            return
+        for sentence in splitter.feed(chunk):
+            if not on_sentence(sentence):
+                return
+    if is_aborted():
+        return
+    tail = splitter.flush()
+    if tail:
+        on_sentence(tail)

@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from beyond.agent._helpers import session_policy_bridge
 from beyond.agent.guard import ExecutionGuard
 from beyond.agent.loop import AgentLoop
 from beyond.agent.prompts import build_system_prompt
@@ -60,6 +61,7 @@ class AgentSession:
         self._pending_confirmation: tuple[str, dict[str, Any], float] | None = None
         self.dispatcher = ToolDispatcher(
             self.tools,
+            policy_fn=session_policy_bridge,
             audit_fn=self._on_dispatch_audit,
             bus=bus,
         )

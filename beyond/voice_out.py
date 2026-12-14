@@ -9,19 +9,20 @@ import threading
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 import numpy as np
-import sounddevice as sd  # noqa: F401 - kept for monkeypatching in tests
 
 from beyond.core.text import clean_for_speech
 from beyond.ports import TTS
 from beyond.tts_synth import (
     AudioData,
-    decode_edge_mp3,
-    fetch_edge_audio,
+    default_play as _default_play,
+    default_stop as _default_stop,
+    run_speaker_event_loop,
+    synth_default_tts,
+    synth_edge_sync,
     synthesize_local_neural,
     synthesize_sapi,
 )
-from beyond.core.text import clean_for_speech
-from beyond.voice_stream import SentenceSplitter, split_sentences
+from beyond.voice_stream import SentenceSplitter, split_sentences, stream_sentences
 
 __all__ = [
     "AudioData",
@@ -35,16 +36,6 @@ __all__ = [
 _VALID_TTS_ENGINES = ("auto", "local", "edge", "sapi")
 
 
-def _default_play(audio: np.ndarray, sample_rate: int) -> None:
-    sd.play(audio, sample_rate)
-    sd.wait()
-
-
-def _default_stop() -> None:
-    try:
-        sd.stop()
-    except Exception:
-        pass
 class Speaker:
     """Overlapped TTS synthesis and audio playback with generation-counter interrupts."""
 
@@ -81,26 +72,18 @@ class Speaker:
 
         self._loop = asyncio.new_event_loop()
         self._loop_ready = threading.Event()
-        self._loop_thread = threading.Thread(target=self._run_event_loop, name="speaker-asyncio", daemon=True)
+        self._loop_thread = threading.Thread(
+            target=run_speaker_event_loop,
+            args=(self._loop, self._loop_ready),
+            name="speaker-asyncio",
+            daemon=True,
+        )
         self._loop_thread.start()
         self._loop_ready.wait(timeout=5.0)
         self._synth_thread = threading.Thread(target=self._synth_loop, name="speaker-synth", daemon=True)
         self._play_thread = threading.Thread(target=self._play_loop, name="speaker-play", daemon=True)
         self._synth_thread.start()
         self._play_thread.start()
-
-    def _run_event_loop(self) -> None:
-        asyncio.set_event_loop(self._loop)
-        self._loop.call_soon(self._loop_ready.set)
-        try:
-            self._loop.run_forever()
-        finally:
-            pending_tasks = asyncio.all_tasks(self._loop)
-            for task in pending_tasks:
-                task.cancel()
-            if pending_tasks:
-                self._loop.run_until_complete(asyncio.gather(*pending_tasks, return_exceptions=True))
-            self._loop.close()
     def _is_closed(self) -> bool:
         with self._lock:
             return self._closed
@@ -141,19 +124,19 @@ class Speaker:
             gen = self._gen_id
             if self._closed:
                 return gen
-        splitter = SentenceSplitter(min_chars=min_chars)
-        for chunk in chunks:
-            if self.is_interrupted(gen) or self._is_closed():
-                return gen
-            for sentence in splitter.feed(chunk):
-                if not self._enqueue(sentence, gen):
-                    return gen
-                print(f"{self.name}: {sentence}")
-        if self.is_interrupted(gen) or self._is_closed():
-            return gen
-        tail = splitter.flush()
-        if tail and self._enqueue(tail, gen):
-            print(f"{self.name}: {tail}")
+
+        def _emit(sentence: str) -> bool:
+            if not self._enqueue(sentence, gen):
+                return False
+            print(f"{self.name}: {sentence}")
+            return True
+
+        stream_sentences(
+            chunks,
+            min_chars=min_chars,
+            is_aborted=lambda: self.is_interrupted(gen) or self._is_closed(),
+            on_sentence=_emit,
+        )
         return gen
 
     def _cancel_inflight(self, active_fut: concurrent.futures.Future[bytes] | None) -> None:
@@ -224,33 +207,29 @@ class Speaker:
                 self._cond.notify_all()
 
     def _synth_edge(self, cleaned: str, gen: int) -> tuple[AudioData | None, bool]:
-        try:
-            fut = asyncio.run_coroutine_threadsafe(
-                fetch_edge_audio(cleaned, self.voice, self.tts_rate), self._loop
-            )
+        def _register(
+            fut: concurrent.futures.Future[bytes] | None,
+            *,
+            expected: concurrent.futures.Future[bytes] | None = None,
+        ) -> bool:
             with self._lock:
-                if gen != self._gen_id or self._closed:
-                    fut.cancel()
-                    return None, True
-                self._active_future = fut
-            try:
-                mp3_bytes = fut.result()
-            finally:
-                with self._lock:
-                    if self._active_future is fut:
-                        self._active_future = None
-            if self.is_interrupted(gen) or self._is_closed():
-                return None, True
-            if not mp3_bytes:
-                raise RuntimeError("edge-tts returned empty audio")
-            return decode_edge_mp3(mp3_bytes), False
-        except concurrent.futures.CancelledError:
-            return None, True
-        except Exception as exc:
-            if self.is_interrupted(gen) or self._is_closed():
-                return None, True
-            print(f"[tts error] {exc}; falling back to SAPI")
-            return None, False
+                if fut is not None:
+                    if gen != self._gen_id or self._closed:
+                        return False
+                    self._active_future = fut
+                    return True
+                if expected is None or self._active_future is expected:
+                    self._active_future = None
+                return True
+
+        return synth_edge_sync(
+            cleaned,
+            self.voice,
+            self.tts_rate,
+            self._loop,
+            lambda: self.is_interrupted(gen) or self._is_closed(),
+            _register,
+        )
 
     def _synth_via_backends(self, cleaned: str, gen: int) -> AudioData | None:
         assert self._backends is not None
@@ -276,29 +255,16 @@ class Speaker:
             return None
         if self._backends is not None:
             return self._synth_via_backends(cleaned, gen)
-        if self.tts_engine == "sapi":
-            return synthesize_sapi(cleaned)
-        if self.tts_engine in ("local", "auto") and (
-            self.tts_engine == "local" or self.local_tts_model is not None
-        ):
-            try:
-                audio = synthesize_local_neural(
-                    cleaned, model_path=self.local_tts_model, voices_path=self.local_tts_voices
-                )
-            except Exception as exc:
-                print(f"[local tts error] {exc}")
-                audio = None
-            if self.is_interrupted(gen) or self._is_closed():
-                return None
-            if audio is not None:
-                return audio
-        if self.tts_engine in ("edge", "auto"):
-            audio, cancelled = self._synth_edge(cleaned, gen)
-            if cancelled or self.is_interrupted(gen) or self._is_closed():
-                return None
-            if audio is not None:
-                return audio
-        return None if (self.is_interrupted(gen) or self._is_closed()) else synthesize_sapi(cleaned)
+        return synth_default_tts(
+            cleaned,
+            tts_engine=self.tts_engine,
+            local_tts_model=self.local_tts_model,
+            local_tts_voices=self.local_tts_voices,
+            synth_local_fn=synthesize_local_neural,
+            synth_edge_fn=lambda c: self._synth_edge(c, gen),
+            synth_sapi_fn=synthesize_sapi,
+            is_stale=lambda: self.is_interrupted(gen) or self._is_closed(),
+        )
 
     def _synth_loop(self) -> None:
         while True:
