@@ -212,3 +212,48 @@ def test_tray_menu_callbacks_and_quit(monkeypatch: pytest.MonkeyPatch) -> None:
     on_quit.assert_called_once()
     assert ctrl.is_running() is False
     assert icons[0].stop_calls == 1
+
+
+def test_tray_trigger_stop_and_toggle_mute(monkeypatch: pytest.MonkeyPatch) -> None:
+    icons: list[_FakeIcon] = []
+    fake_pystray = _make_fake_pystray(icons)
+    monkeypatch.setattr(tray, "_import_pystray", lambda: fake_pystray)
+
+    on_stop = MagicMock()
+    on_mute = MagicMock()
+    ctrl = TrayController(
+        enabled=True,
+        on_stop=on_stop,
+        on_mute=on_mute,
+        icon_factory=lambda: "img",
+    )
+    try:
+        ctrl.start()
+        assert icons[0].started.wait(timeout=1.0)
+        menu_items = {
+            item.text: item.action
+            for item in icons[0].menu.items
+            if isinstance(item, _FakeMenuItem)
+        }
+        assert "Stop" in menu_items
+        assert "Toggle Mute" in menu_items
+
+        menu_items["Stop"](icons[0], None)
+        on_stop.assert_called_once_with()
+
+        assert ctrl.toggle_mute() is True
+        assert ctrl.toggle_mute() is False
+        assert [c.args for c in on_mute.call_args_list] == [(True,), (False,)]
+    finally:
+        ctrl.stop()
+
+
+def test_tray_stop_and_mute_exception_containment() -> None:
+    ctrl = TrayController(
+        enabled=False,
+        on_stop=MagicMock(side_effect=RuntimeError("stop boom")),
+        on_mute=MagicMock(side_effect=RuntimeError("mute boom")),
+    )
+    ctrl.trigger_stop()
+    assert ctrl.toggle_mute() is True
+    assert ctrl.toggle_mute() is False

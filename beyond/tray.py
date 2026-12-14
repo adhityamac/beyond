@@ -44,6 +44,8 @@ class TrayController:
         on_toggle_wake: Callable[[], None] | None = None,
         on_quit: Callable[[], None] | None = None,
         icon_factory: Callable[[], Any] | None = None,
+        on_stop: Callable[[], None] | None = None,
+        on_mute: Callable[[bool], None] | None = None,
     ) -> None:
         self._enabled = bool(enabled)
         self._on_toggle_pill = on_toggle_pill
@@ -51,8 +53,11 @@ class TrayController:
         self._on_toggle_wake = on_toggle_wake
         self._on_quit = on_quit
         self._icon_factory = icon_factory
+        self._on_stop = on_stop
+        self._on_mute = on_mute
 
         self._lock = threading.Lock()
+        self._muted = False
         self._running = False
         self._icon: Any = None
         self._thread: threading.Thread | None = None
@@ -65,6 +70,22 @@ class TrayController:
             callback()
         except Exception as exc:
             logger.warning("Tray callback '%s' raised an error: %s", label, exc)
+
+    def trigger_stop(self) -> None:
+        """Invoke the stop callback safely."""
+        self._invoke(self._on_stop, "stop")
+
+    def toggle_mute(self) -> bool:
+        """Toggle mute state, notify on_mute, and return the new muted state."""
+        with self._lock:
+            self._muted = not self._muted
+            muted = self._muted
+        if self._on_mute is not None:
+            try:
+                self._on_mute(muted)
+            except Exception as exc:
+                logger.warning("Tray callback 'mute' raised an error: %s", exc)
+        return muted
 
     def _handle_quit(self, icon: Any = None, item: Any = None) -> None:
         """Invoke the quit callback and stop the tray icon."""
@@ -87,6 +108,20 @@ class TrayController:
                 lambda icon=None, item=None: self._invoke(self._on_toggle_wake, "toggle_wake"),
             ),
         ]
+        if self._on_mute is not None:
+            items.append(
+                pystray_mod.MenuItem(
+                    "Toggle Mute",
+                    lambda icon=None, item=None: self.toggle_mute(),
+                )
+            )
+        if self._on_stop is not None:
+            items.append(
+                pystray_mod.MenuItem(
+                    "Stop",
+                    lambda icon=None, item=None: self.trigger_stop(),
+                )
+            )
         separator = getattr(pystray_mod.Menu, "SEPARATOR", None)
         if separator is not None:
             items.append(separator)

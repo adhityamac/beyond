@@ -325,3 +325,47 @@ def test_on_interrupt_exception_is_contained(
     finally:
         root.stop_mainloop.set()
         pill.close()
+
+
+def test_trigger_stop_and_toggle_mute(monkeypatch: pytest.MonkeyPatch) -> None:
+    on_stop = MagicMock()
+    on_mute = MagicMock()
+    pill = StatusPill(enabled=False, on_stop=on_stop, on_mute=on_mute)
+
+    assert pill.is_muted is False
+    pill.trigger_stop()
+    on_stop.assert_called_once_with()
+
+    assert pill.toggle_mute() is True
+    assert pill.is_muted is True
+    assert pill.toggle_mute() is False
+    assert pill.is_muted is False
+    assert [c.args for c in on_mute.call_args_list] == [(True,), (False,)]
+
+
+def test_pill_stop_and_mute_buttons_and_exception_containment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _FakeRoot()
+    fake_tk = _make_fake_tk(root)
+    fake_tk.Button = _FakeWidget
+    monkeypatch.setattr(ui_pill, "_import_tkinter", lambda: fake_tk)
+
+    on_stop = MagicMock(side_effect=RuntimeError("stop boom"))
+    on_mute = MagicMock(side_effect=RuntimeError("mute boom"))
+    pill = StatusPill(enabled=True, on_stop=on_stop, on_mute=on_mute)
+    pill.start()
+    assert root.mainloop_entered.wait(timeout=1.0)
+
+    try:
+        assert pill._mute_btn is not None
+        pill.trigger_stop()
+        on_stop.assert_called_once_with()
+
+        assert pill.toggle_mute() is True
+        on_mute.assert_called_once_with(True)
+        pill._poll_queue()
+        assert pill._mute_btn.config_calls[-1]["text"] == "Unmute"
+    finally:
+        root.stop_mainloop.set()
+        pill.close()
