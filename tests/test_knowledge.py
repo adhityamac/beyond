@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import time
 import zlib
 from pathlib import Path
 
@@ -298,3 +299,85 @@ def test_make_knowledge_tools_end_to_end(tmp_path: Path, kb: KnowledgeBase) -> N
     recalled = recall_conversations("Phase 7")
     assert "7 turns" in recalled
     assert "Implemented Phase 7 knowledge tools" in recalled
+
+
+def test_background_index_indexes_immediately_and_stops_fast(
+    tmp_path: Path, kb: KnowledgeBase
+) -> None:
+    """start_background_index indexes immediately on a daemon thread and stops without waiting."""
+    notes = tmp_path / "bg_notes"
+    notes.mkdir()
+    (notes / "hello.md").write_text("Background indexing python guide.", encoding="utf-8")
+
+    kb.start_background_index([notes], interval_s=300.0)
+    thread = kb._bg_thread
+    assert thread is not None
+    assert thread.daemon is True
+    assert thread.name == "beyond-kb-indexer"
+
+    deadline = time.monotonic() + 2.0
+    hits: list[dict] = []
+    while time.monotonic() < deadline:
+        hits = kb.search("Background indexing", limit=1)
+        if hits:
+            break
+        time.sleep(0.02)
+
+    assert len(hits) == 1
+    assert "Background indexing python guide." in hits[0]["content"]
+
+    stop_start = time.monotonic()
+    kb.stop_background_index(timeout=1.0)
+    stop_elapsed = time.monotonic() - stop_start
+
+    assert stop_elapsed < 0.5
+    assert not thread.is_alive()
+    assert kb._bg_thread is None
+    kb.stop_background_index(timeout=1.0)  # idempotent
+
+
+def test_background_index_periodic_refresh_and_close_stops_cleanly(
+    tmp_path: Path,
+) -> None:
+    """Periodic background indexing picks up new files and close() stops it cleanly."""
+    notes = tmp_path / "periodic_notes"
+    notes.mkdir()
+    (notes / "a.md").write_text("Initial python notes.", encoding="utf-8")
+
+    k = KnowledgeBase(db_path=tmp_path / "bg_close.db", embed_fn=_topic_embed)
+    k.start_background_index([notes], interval_s=0.05)
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and not k.search("Initial python", limit=1):
+        time.sleep(0.02)
+    assert k.search("Initial python", limit=1)
+
+    (notes / "b.md").write_text("Periodic docker deployment note.", encoding="utf-8")
+    deadline = time.monotonic() + 2.0
+    hits: list[dict] = []
+    while time.monotonic() < deadline:
+        hits = k.search("Periodic docker", limit=1)
+        if hits:
+            break
+        time.sleep(0.02)
+    assert len(hits) == 1
+
+    close_start = time.monotonic()
+    k.close()
+    close_elapsed = time.monotonic() - close_start
+
+    assert close_elapsed < 1.0
+    assert k._bg_thread is None
+    assert k._closed is True
+
+
+def test_background_index_validates_interval_and_closed_state(
+    tmp_path: Path,
+) -> None:
+    """start_background_index rejects non-positive intervals and closed instances."""
+    k = KnowledgeBase(db_path=tmp_path / "bg_validate.db", embed_fn=_topic_embed)
+    with pytest.raises(ValueError, match="positive"):
+        k.start_background_index([tmp_path], interval_s=0.0)
+    k.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        k.start_background_index([tmp_path])

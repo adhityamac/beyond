@@ -110,6 +110,8 @@ class KnowledgeBase:
         )
         self._lock = threading.RLock()
         self._closed = False
+        self._bg_stop_event: threading.Event | None = None
+        self._bg_thread: threading.Thread | None = None
 
         if str(self.db_path) != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -443,8 +445,64 @@ class KnowledgeBase:
         scored.sort(key=lambda entry: (entry[0], entry[1], entry[2]), reverse=True)
         return [entry[3] for entry in scored[:limit]]
 
+    def start_background_index(
+        self, dirs: Sequence[Path], interval_s: float = 300.0
+    ) -> None:
+        """Start a daemon thread that indexes ``dirs`` immediately and every ``interval_s``."""
+        if interval_s <= 0:
+            raise ValueError("interval_s must be positive.")
+
+        self.stop_background_index(timeout=1.0)
+        target_dirs = tuple(Path(d) for d in dirs)
+
+        with self._lock:
+            self._ensure_open()
+            stop_event = threading.Event()
+
+            def _run() -> None:
+                while not stop_event.is_set():
+                    try:
+                        self.index_folders(target_dirs)
+                    except RuntimeError:
+                        if self._closed or stop_event.is_set():
+                            break
+                        logger.warning("Background knowledge indexing failed.", exc_info=True)
+                    except Exception as exc:
+                        if stop_event.is_set():
+                            break
+                        logger.warning("Background knowledge indexing failed: %s", exc)
+                    if stop_event.wait(timeout=interval_s):
+                        break
+
+            thread = threading.Thread(
+                target=_run,
+                name="beyond-kb-indexer",
+                daemon=True,
+            )
+            self._bg_stop_event = stop_event
+            self._bg_thread = thread
+            thread.start()
+
+    def stop_background_index(self, timeout: float = 1.0) -> None:
+        """Signal the background indexer to stop and join it up to ``timeout`` seconds."""
+        with self._lock:
+            stop_event = self._bg_stop_event
+            thread = self._bg_thread
+            self._bg_stop_event = None
+            self._bg_thread = None
+            if stop_event is not None:
+                stop_event.set()
+
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=timeout)
+
     def close(self) -> None:
-        """Close the underlying SQLite database connection."""
+        """Stop background indexing and close the underlying SQLite database connection."""
+        self.stop_background_index(timeout=1.0)
         with self._lock:
             if not self._closed:
                 self._conn.close()
