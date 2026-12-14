@@ -9,12 +9,15 @@ from typing import Any, Callable
 import numpy as np
 
 
-def _rms(chunk: np.ndarray) -> float:
+def rms(chunk: np.ndarray) -> float:
     """Compute the root-mean-square amplitude of an audio array."""
     arr = np.asarray(chunk, dtype=np.float64)
     if arr.size == 0:
         return 0.0
     return float(np.sqrt(np.mean(np.square(arr))))
+
+
+_rms = rms
 
 
 def _call_session_factory(

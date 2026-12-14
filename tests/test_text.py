@@ -1,10 +1,10 @@
-"""Tests for beyond.text."""
+"""Tests for beyond.core.text."""
 
 from __future__ import annotations
 
 import pytest
 
-from beyond.text import clean_for_speech, is_wake, pop_sentences, strip_wake_prefix, visible_text
+from beyond.core.text import clean_for_speech, is_wake, pop_sentences, strip_wake_prefix, visible_text
 
 
 def test_pop_sentences_streaming_and_final() -> None:

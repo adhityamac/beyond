@@ -393,3 +393,18 @@ def test_speech_input_listen_text_one_breath_and_followup(monkeypatch: pytest.Mo
     monkeypatch.setattr(si_empty, "listen_once", lambda: (np.ones(16000, dtype=np.float32), "wake"))
     assert si_empty.listen_text() == ""
     assert len(beep_calls) == 2
+
+
+def test_speech_input_accepts_injected_stt_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[object, str]] = []
+
+    class FakeSTT:
+        def transcribe(self, audio, *, language: str = "en") -> str:
+            calls.append((audio, language))
+            return "Hey Beyond, check calendar"
+
+    si = SpeechInput(stt=FakeSTT(), wake_word="beyond", speech_rms=0.05)
+    monkeypatch.setattr(si, "listen_once", lambda: (np.ones(16000, dtype=np.float32), "wake"))
+    assert si.listen_text() == "check calendar"
+    assert len(calls) == 1
+    assert calls[0][1] == "en"

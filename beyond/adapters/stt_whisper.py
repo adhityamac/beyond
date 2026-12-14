@@ -4,12 +4,36 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
+
 from beyond.core.types import Audio
-from beyond.voice_in import transcribe as _voice_in_transcribe
+
+
+def transcribe(
+    model: Any,
+    audio: np.ndarray | None,
+    sample_rate: int = 16000,
+    beam: int = 1,
+    **kw: Any,
+) -> str:
+    """Transcribe ``audio`` using ``model`` if at least 0.4s long."""
+    if audio is None or len(audio) < sample_rate * 0.4:
+        return ""
+    if model is None:
+        raise RuntimeError("STT model is not loaded")
+    segs, _ = model.transcribe(
+        audio,
+        vad_filter=True,
+        beam_size=beam,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.6,
+        **kw,
+    )
+    return " ".join(s.text.strip() for s in segs).strip()
 
 
 class WhisperSTTAdapter:
-    """Thin ``beyond.ports.STT`` adapter wrapping ``beyond.voice_in.transcribe``."""
+    """Thin ``beyond.ports.STT`` adapter wrapping ``transcribe``."""
 
     def __init__(
         self,
@@ -33,7 +57,7 @@ class WhisperSTTAdapter:
         kw: dict[str, Any] = {}
         if language:
             kw["language"] = language
-        return _voice_in_transcribe(
+        return transcribe(
             self.model,
             samples,
             sample_rate=sr,

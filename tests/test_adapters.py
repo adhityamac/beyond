@@ -16,6 +16,7 @@ from beyond.adapters import (
     OllamaLLMAdapter,
     WhisperSTTAdapter,
 )
+from beyond.adapters.tts_adapters import SapiTTSAdapter
 from beyond.core.types import Audio, LLMChunk, Message, ToolCall, ToolSpec
 from beyond.ports import Embedder, LLM, STT, TTS
 
@@ -25,6 +26,7 @@ def test_adapters_satisfy_port_protocols() -> None:
     assert isinstance(WhisperSTTAdapter(model=MagicMock()), STT)
     assert isinstance(KokoroTTSAdapter(), TTS)
     assert isinstance(EdgeTTSAdapter(), TTS)
+    assert isinstance(SapiTTSAdapter(), TTS)
     assert isinstance(OllamaEmbedderAdapter(), Embedder)
 
 
@@ -198,6 +200,22 @@ class TestTTSAdapters:
         assert adapter.synth("   ") is None
         fetch_fn.return_value = b""
         assert adapter.synth("Hello") is None
+
+    def test_sapi_available_and_synth(self) -> None:
+        pcm = np.array([5, -5, 15], dtype=np.int16)
+        synth_fn = MagicMock(return_value=(pcm, 16000))
+        adapter = SapiTTSAdapter(synth_fn=synth_fn)
+        assert adapter.name == "sapi"
+        assert adapter.available() is True
+
+        out = adapter.synth("Hello")
+        assert isinstance(out, Audio)
+        assert out.sample_rate == 16000
+        np.testing.assert_array_equal(out.samples, pcm)
+        synth_fn.assert_called_once_with("Hello")
+
+        synth_fn.return_value = None
+        assert adapter.synth("") is None
 
 
 class TestOllamaEmbedderAdapter:
