@@ -32,6 +32,45 @@ DEFAULT_SEARCH_DIRS: tuple[str, ...] = ("Desktop", "Documents", "Downloads")
 _TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
 _FALSE_STRINGS = frozenset({"0", "false", "no", "off"})
 _VALID_TTS_ENGINES = frozenset({"auto", "local", "edge", "sapi"})
+_KNOWN_TOP_LEVEL_KEYS = frozenset(
+    {
+        "name",
+        "model",
+        "embed_model",
+        "num_ctx",
+        "keep_alive",
+        "max_history",
+        "max_tool_rounds",
+        "hotkey",
+        "wake_enabled",
+        "wake_word",
+        "pill_enabled",
+        "tray_enabled",
+        "voice",
+        "tts_rate",
+        "tts_engine",
+        "local_tts_model",
+        "local_tts_voices",
+        "stt_size",
+        "sample_rate",
+        "speech_rms",
+        "vad_model_path",
+        "vad_threshold",
+        "top_k_memories",
+        "memory_dedup_threshold",
+        "low_battery_threshold",
+        "high_ram_threshold",
+        "briefing_times",
+        "allowed_search_dirs",
+        "knowledge_dirs",
+        "memory_db",
+        "memory_json",
+        "knowledge_db",
+        "apps",
+        "routines",
+        "mcp_servers",
+    }
+)
 
 
 def _default_base_dir() -> Path:
@@ -181,6 +220,12 @@ def load_config(
         if default_toml.exists():
             with default_toml.open("rb") as fh:
                 toml_data = tomllib.load(fh)
+
+    unknown_keys = sorted(set(toml_data.keys()) - _KNOWN_TOP_LEVEL_KEYS)
+    if unknown_keys:
+        raise ValueError(
+            f"Unknown configuration key(s) in config.toml: {', '.join(unknown_keys)}"
+        )
 
     cfg = BeyondConfig(
         base_dir=resolved_base,

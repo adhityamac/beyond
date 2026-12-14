@@ -254,6 +254,15 @@ def test_missing_explicit_config_path_raises(tmp_path: Path) -> None:
         load_config(config_path=tmp_path / "does_not_exist.toml", base_dir=tmp_path, env={})
 
 
+def test_unknown_toml_key_raises_value_error(tmp_path: Path) -> None:
+    (tmp_path / "config.toml").write_text(
+        'name = "Beyond"\nbogus_setting = 123\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="bogus_setting"):
+        load_config(base_dir=tmp_path, env={})
+
+
 def test_pill_enabled_and_routines_parsing(tmp_path: Path) -> None:
     (tmp_path / "config.toml").write_text(
         """
