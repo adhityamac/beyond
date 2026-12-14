@@ -16,6 +16,8 @@ import sounddevice as sd
 from beyond.autostart import install_startup, remove_startup
 from beyond.brain import BeyondBrain, detect_capabilities, pick_model
 from beyond.config import load_config
+from beyond.core.events import EventBus, StateChanged
+from beyond.core.state import InvalidStateTransition, VoiceState, VoiceStateMachine
 from beyond.doctor import run_doctor
 from beyond.knowledge import KnowledgeBase
 from beyond.logging_setup import setup_logging
@@ -49,6 +51,36 @@ def _compatible_kwargs(target: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
         return kwargs
     accepted = {p.name for p in params}
     return {k: v for k, v in kwargs.items() if k in accepted}
+
+
+def _build_state_dispatcher(bus: EventBus, pill: Any, logger: Any) -> Any:
+    """Create an ``on_state`` callback backed by ``EventBus`` and ``VoiceStateMachine``."""
+    machine = VoiceStateMachine(bus=bus)
+    current = machine.state.value
+
+    def _on_state_changed(event: StateChanged) -> None:
+        if logger is not None:
+            logger.info("state_changed %s -> %s", event.previous, event.current)
+        if pill is not None:
+            pill.set_state(event.current.lower())
+
+    bus.subscribe(StateChanged, _on_state_changed)
+
+    def _dispatch(state_name: str) -> None:
+        nonlocal current
+        normalized = str(state_name).strip().upper()
+        if not normalized or normalized == current:
+            return
+        try:
+            target = VoiceState(normalized)
+            machine.transition(target)
+            current = machine.state.value
+        except (InvalidStateTransition, ValueError):
+            prev = current
+            current = normalized
+            bus.publish(StateChanged(previous=prev, current=normalized))
+
+    return _dispatch
 
 
 def _summarize_history(history: list[dict[str, Any]], max_chars: int = 1000) -> str:
@@ -160,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         print(report)
         return 0 if ok else 1
 
-    setup_logging(config.base_dir / "logs")
+    logger = setup_logging(config.base_dir / "logs")
     if args.no_wake:
         config.wake_enabled = False
 
@@ -232,7 +264,8 @@ def main(argv: list[str] | None = None) -> int:
             pill = StatusPill(**pill_kwargs)
             pill.start()
 
-        on_state = pill.set_state if pill is not None else None
+        event_bus = EventBus()
+        on_state = _build_state_dispatcher(event_bus, pill, logger)
 
         def on_timer_fire(label: str) -> None:
             speaker.say(f"Timer done: {label}.")
