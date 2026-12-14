@@ -15,6 +15,9 @@ from typing import Any
 import numpy as np
 import ollama
 
+_DEFAULT_OLLAMA_EMBED = ollama.embed
+_EMBED_TIMEOUT_S = 5.0
+
 logger = logging.getLogger(__name__)
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -111,7 +114,12 @@ class MemoryStore:
 
     def _default_embed(self, text: str) -> Sequence[float]:
         """Compute a unit-normalized float32 embedding using Ollama."""
-        response = ollama.embed(
+        embed_call = (
+            ollama.embed
+            if ollama.embed is not _DEFAULT_OLLAMA_EMBED
+            else ollama.Client(timeout=_EMBED_TIMEOUT_S).embed
+        )
+        response = embed_call(
             model=self.embed_model,
             input=text,
             keep_alive="1m",

@@ -396,7 +396,15 @@ def main(argv: list[str] | None = None) -> int:
                         turns_count = sum(
                             1 for m in history if m.get("role") == "user"
                         )
-                        kb.save_session_summary(summary, turns_count=turns_count)
+                        kb_save_kwargs = _compatible_kwargs(
+                            kb.save_session_summary,
+                            {
+                                "summary": summary,
+                                "turns_count": turns_count,
+                                "embed": False,
+                            },
+                        )
+                        kb.save_session_summary(**kb_save_kwargs)
             except Exception:
                 pass
             finally:

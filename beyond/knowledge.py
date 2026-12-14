@@ -15,6 +15,9 @@ from typing import Any
 import numpy as np
 import ollama
 
+_DEFAULT_OLLAMA_EMBED = ollama.embed
+_EMBED_TIMEOUT_S = 5.0
+
 logger = logging.getLogger(__name__)
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -157,7 +160,12 @@ class KnowledgeBase:
 
     def _default_embed(self, text: str) -> Sequence[float]:
         """Compute a unit-normalized float32 embedding using Ollama."""
-        response = ollama.embed(
+        embed_call = (
+            ollama.embed
+            if ollama.embed is not _DEFAULT_OLLAMA_EMBED
+            else ollama.Client(timeout=_EMBED_TIMEOUT_S).embed
+        )
+        response = embed_call(
             model=self.embed_model,
             input=text,
             keep_alive="1m",
@@ -353,14 +361,16 @@ class KnowledgeBase:
         scored.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
         return [entry[2] for entry in scored[:limit]]
 
-    def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
-        """Persist a conversation session summary with its embedding and return its ID."""
+    def save_session_summary(
+        self, summary: str, turns_count: int = 0, *, embed: bool = True
+    ) -> int:
+        """Persist a conversation session summary and return its ID."""
         if not isinstance(summary, str) or not summary.strip():
             raise ValueError("'summary' must be a non-empty string.")
 
         clean_summary = summary.strip()
         created_at = _utc_now()
-        _, blob = self._safe_embed(clean_summary)
+        _, blob = self._safe_embed(clean_summary) if embed else (None, b"")
 
         with self._lock:
             self._ensure_open()
