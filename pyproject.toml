@@ -25,7 +25,7 @@ dependencies = [
 dev = ["pytest", "pytest-asyncio"]
 
 [project.scripts]
-beyond = "beyond.app:main"
+beyond = "beyond.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["beyond*"]
