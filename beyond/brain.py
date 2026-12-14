@@ -10,6 +10,14 @@ from typing import Any
 
 import ollama
 
+from beyond.router import select_tools
+from beyond.safety import (
+    ActionTier,
+    classify_tool_tier,
+    is_yes_confirmation,
+    strip_llm_confirm,
+)
+
 try:
     from beyond.text import pop_sentences, visible_text
 except ImportError:
@@ -175,6 +183,7 @@ class BeyondBrain:
             else max_tool_rounds
         )
         self.max_tool_rounds = max(1, int(resolved_rounds))
+        self._pending_confirmation: tuple[str, dict[str, Any]] | None = None
 
     def _emit_state(self, state: str) -> None:
         """Emit a UI/status state transition safely."""
@@ -210,7 +219,11 @@ class BeyondBrain:
             f"What you know about the user:\n{facts}\n\nCurrent date and time: {now}"
         )
 
-    def _llm_stream(self, messages: list[dict[str, Any]]) -> Iterator[Any]:
+    def _llm_stream(
+        self,
+        messages: list[dict[str, Any]],
+        selected_tools: list[Callable[..., Any]] | None = None,
+    ) -> Iterator[Any]:
         """Yield streaming chunks from chat_fn, falling back if think=False fails."""
         kw: dict[str, Any] = {
             "model": getattr(self.config, "model", DEFAULT_MODEL),
@@ -222,8 +235,9 @@ class BeyondBrain:
                 "temperature": 0.7,
             },
         }
-        if self.tools_enabled and self.tools:
-            kw["tools"] = list(self.tools.values())
+        active_tools = selected_tools if selected_tools is not None else list(self.tools.values())
+        if self.tools_enabled and active_tools:
+            kw["tools"] = active_tools
         if self.think_off:
             kw["think"] = False
         try:
@@ -240,6 +254,31 @@ class BeyondBrain:
         """Stream the model's reply into the speaker, running tools as requested."""
         gen_id = self.speaker.current_generation()
         history.append({"role": "user", "content": user_text})
+
+        if self._pending_confirmation is not None:
+            pending_name, pending_args = self._pending_confirmation
+            self._pending_confirmation = None
+            if is_yes_confirmation(user_text):
+                fn = self.tools.get(pending_name)
+                try:
+                    result = (
+                        fn(**{**pending_args, "confirm": True})
+                        if fn
+                        else f"Unknown tool {pending_name}."
+                    )
+                except Exception as exc:
+                    result = f"Tool error: {exc}"
+                print(f"  [tool:confirmed] {pending_name}({pending_args}) -> {result}")
+                reply = str(result)
+            else:
+                reply = "Cancelled."
+            self._emit_state("speaking")
+            self.speaker.say(reply)
+            self._emit_state("idle")
+            history.append({"role": "assistant", "content": reply})
+            return reply
+
+        routed_tools = select_tools(user_text, self.tools)
         max_history = getattr(self.config, "max_history", 20)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.system_prompt(user_text)}
@@ -261,7 +300,7 @@ class BeyondBrain:
                 done_upto = 0
                 calls: list[Any] = []
 
-                for chunk in self._llm_stream(messages):
+                for chunk in self._llm_stream(messages, selected_tools=routed_tools):
                     if self.speaker.is_interrupted(gen_id):
                         break
                     content, tool_calls = _extract_chunk_fields(chunk)
@@ -303,12 +342,20 @@ class BeyondBrain:
                 for name, args in parsed_calls:
                     if self.speaker.is_interrupted(gen_id):
                         break
-                    fn = self.tools.get(name)
-                    try:
-                        result = fn(**args) if fn else f"Unknown tool {name}."
-                    except Exception as exc:  # a failing tool must not crash the assistant
-                        result = f"Tool error: {exc}"
-                    print(f"  [tool] {name}({args}) -> {result}")
+                    clean_args = strip_llm_confirm(args)
+                    if classify_tool_tier(name, clean_args) == ActionTier.CONFIRM_REQUIRED:
+                        self._pending_confirmation = (name, clean_args)
+                        result = (
+                            f"CONFIRM_REQUIRED: Ask the user to confirm {name} "
+                            f"with {clean_args}. Do not retry until the user says yes."
+                        )
+                    else:
+                        fn = self.tools.get(name)
+                        try:
+                            result = fn(**clean_args) if fn else f"Unknown tool {name}."
+                        except Exception as exc:  # a failing tool must not crash the assistant
+                            result = f"Tool error: {exc}"
+                    print(f"  [tool] {name}({clean_args}) -> {result}")
                     messages.append(
                         {"role": "tool", "tool_name": name, "content": str(result)}
                     )

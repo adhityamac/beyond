@@ -28,6 +28,24 @@ def require_confirmation(action_desc: str, confirmed: bool) -> str | None:
     return None
 
 
+_YES_CONFIRMATIONS = frozenset(
+    {"yes", "yeah", "yep", "yup", "confirm", "confirmed", "proceed", "do it", "go ahead", "ok", "okay", "sure"}
+)
+
+
+def is_yes_confirmation(text: str) -> bool:
+    """Return True if the raw user utterance is an explicit affirmative confirmation."""
+    norm = " ".join(text.lower().strip().rstrip(".!,").split())
+    return norm in _YES_CONFIRMATIONS
+
+
+def strip_llm_confirm(arguments: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Strip any LLM-supplied ``confirm`` flag so only code can approve actions."""
+    if not arguments:
+        return {}
+    return {k: v for k, v in arguments.items() if k != "confirm"}
+
+
 def classify_tool_tier(
     tool_name: str,
     arguments: Mapping[str, Any] | None = None,

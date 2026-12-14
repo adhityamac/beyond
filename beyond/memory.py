@@ -111,7 +111,11 @@ class MemoryStore:
 
     def _default_embed(self, text: str) -> Sequence[float]:
         """Compute a unit-normalized float32 embedding using Ollama."""
-        response = ollama.embed(model=self.embed_model, input=text)
+        response = ollama.embed(
+            model=self.embed_model,
+            input=text,
+            options={"num_gpu": 0},
+        )
         raw = response.embeddings[0]
         normed = _normalize_vector(raw)
         if normed is None:

@@ -210,7 +210,7 @@ def test_default_embed_calls_ollama_and_normalizes(
     """Default embed_fn invokes ollama.embed and normalizes to float32."""
     calls: list[tuple[str, str]] = []
 
-    def fake_ollama_embed(*, model: str, input: str) -> SimpleNamespace:
+    def fake_ollama_embed(*, model: str, input: str, options: dict | None = None) -> SimpleNamespace:
         calls.append((model, input))
         return SimpleNamespace(embeddings=[[0.0, 3.0, 4.0]])
 
