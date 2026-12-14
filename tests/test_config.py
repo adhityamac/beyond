@@ -37,6 +37,8 @@ def test_load_config_defaults_without_file(tmp_path: Path, monkeypatch: pytest.M
     assert cfg.hotkey == "f9"
     assert cfg.wake_enabled is True
     assert cfg.wake_word == "beyond"
+    assert cfg.pill_enabled is True
+    assert cfg.routines == {}
     assert cfg.voice == "en-GB-RyanNeural"
     assert cfg.tts_rate == "+5%"
     assert cfg.stt_size == "small.en"
@@ -65,6 +67,8 @@ def test_load_config_from_example_toml(tmp_path: Path, monkeypatch: pytest.Monke
     assert cfg.name == "Beyond"
     assert cfg.model == "qwen35-abl-32k"
     assert cfg.model_explicit is True
+    assert cfg.pill_enabled is True
+    assert "focus mode" in cfg.routines
     assert cfg.speech_rms is None
     assert set(cfg.apps) == {
         "notepad",
@@ -216,3 +220,39 @@ def test_invalid_wake_enabled_raises_value_error(tmp_path: Path) -> None:
 def test_missing_explicit_config_path_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         load_config(config_path=tmp_path / "does_not_exist.toml", base_dir=tmp_path, env={})
+
+
+def test_pill_enabled_and_routines_parsing(tmp_path: Path) -> None:
+    (tmp_path / "config.toml").write_text(
+        """
+pill_enabled = false
+
+[routines."Focus Mode"]
+apps = ["vscode"]
+say = "Focus mode on."
+
+[routines."  Morning Brief  "]
+say = "Good morning."
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(base_dir=tmp_path, env={})
+    assert cfg.pill_enabled is False
+    assert cfg.routines == {
+        "focus mode": {"apps": ["vscode"], "say": "Focus mode on."},
+        "morning brief": {"say": "Good morning."},
+    }
+
+    cfg_env = load_config(base_dir=tmp_path, env={"BEYOND_PILL_ENABLED": "true"})
+    assert cfg_env.pill_enabled is True
+
+
+def test_invalid_routines_table_raises_value_error(tmp_path: Path) -> None:
+    (tmp_path / "config.toml").write_text('routines = "invalid"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[routines\]"):
+        load_config(base_dir=tmp_path, env={})
+
+    (tmp_path / "config.toml").write_text('[routines]\nbad = "not-a-table"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[routines\.bad\]"):
+        load_config(base_dir=tmp_path, env={})

@@ -13,6 +13,7 @@ max_history = 20                      # Maximum conversation turns retained in c
 hotkey = "f9"                         # Hold-to-talk key
 wake_enabled = true                   # Enable hands-free wake word detection
 wake_word = "beyond"                  # Spoken wake word
+pill_enabled = true                   # Show floating status pill overlay
 
 # Speech synthesis and recognition
 voice = "en-GB-RyanNeural"            # edge-tts voice (e.g., en-US-GuyNeural, en-GB-SoniaNeural)
@@ -38,3 +39,8 @@ chrome = "chrome"
 edge = "msedge"
 vscode = "code"
 spotify = "spotify"
+
+# Voice routines (multi-step automations triggered by name)
+[routines."focus mode"]
+apps = ["vscode"]
+say = "Focus mode enabled."

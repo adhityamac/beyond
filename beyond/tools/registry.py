@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from beyond.timers import TimerManager
 from beyond.tools.apps import make_app_tools
 from beyond.tools.clipboard import clipboard_read, clipboard_write
+from beyond.tools.routines import make_routine_tools
 from beyond.tools.system import (
     brightness_control,
     media_control,
@@ -16,6 +17,12 @@ from beyond.tools.system import (
     volume_control,
 )
 from beyond.tools.timer_tools import make_timer_tools
+from beyond.tools.windows import (
+    close_window,
+    focus_window,
+    list_windows,
+    snap_window,
+)
 
 
 def build_tool_registry(
@@ -23,6 +30,8 @@ def build_tool_registry(
     allowed_dirs: Sequence[Path],
     timer_manager: TimerManager,
     memory_tools: Sequence[Callable] = (),
+    routines: Mapping[str, Mapping[str, Any]] | None = None,
+    say_fn: Callable[[str], Any] | None = None,
 ) -> dict[str, Callable]:
     """Assemble the complete tool dictionary keyed by function name.
 
@@ -31,6 +40,9 @@ def build_tool_registry(
         allowed_dirs: Sandboxed directories for file discovery and opening.
         timer_manager: Shared background timer manager.
         memory_tools: Optional sequence of memory tool callables (e.g. remember, recall, forget).
+        routines: Optional mapping of declarative routines. When provided (even if empty),
+            window management and routine tools are also registered.
+        say_fn: Optional speech callback for routine ``say`` steps.
 
     Returns:
         Mapping of ``{tool_name: callable}`` suitable for Ollama tool calling.
@@ -50,4 +62,14 @@ def build_tool_registry(
         *timer_tools,
         *memory_tools,
     ]
+    if routines is not None:
+        all_tools.extend([list_windows, focus_window, snap_window, close_window])
+        actions = {fn.__name__: fn for fn in all_tools}
+        routine_tools = make_routine_tools(
+            routines=routines,
+            actions=actions,
+            say_fn=say_fn,
+        )
+        all_tools.extend(routine_tools)
+
     return {fn.__name__: fn for fn in all_tools}

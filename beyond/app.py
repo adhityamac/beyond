@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,25 @@ from beyond.tools.registry import build_tool_registry
 from beyond.voice_in import SpeechInput
 from beyond.voice_out import Speaker
 
+try:
+    from beyond.ui_pill import StatusPill
+except ImportError:
+    StatusPill = None  # type: ignore[assignment,misc]
+
 __all__ = ["main", "parse_args"]
+
+
+def _compatible_kwargs(target: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Filter keyword arguments to those accepted by ``target`` unless it takes ``**kwargs``."""
+    try:
+        sig = inspect.signature(target)
+    except (TypeError, ValueError):
+        return kwargs
+    params = sig.parameters.values()
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
+        return kwargs
+    accepted = {p.name for p in params}
+    return {k: v for k, v in kwargs.items() if k in accepted}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -43,6 +62,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--no-wake",
         action="store_true",
         help="Disable wake-word detection in voice mode.",
+    )
+    parser.add_argument(
+        "--no-pill",
+        action="store_true",
+        help="Disable the floating status pill overlay.",
     )
     parser.add_argument(
         "--list-devices",
@@ -85,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     memory: Any = None
     speaker: Any = None
     timer_manager: Any = None
+    pill: Any = None
 
     try:
         memory = MemoryStore(
@@ -99,17 +124,42 @@ def main(argv: list[str] | None = None) -> int:
             name=config.name,
         )
 
+        if (
+            StatusPill is not None
+            and getattr(config, "pill_enabled", True)
+            and not args.text
+            and not args.no_pill
+        ):
+            pill_kwargs = _compatible_kwargs(
+                StatusPill,
+                {
+                    "on_interrupt": speaker.interrupt,
+                    "enabled": True,
+                    "title": config.name,
+                },
+            )
+            pill = StatusPill(**pill_kwargs)
+            pill.start()
+
+        on_state = pill.set_state if pill is not None else None
+
         def on_timer_fire(label: str) -> None:
             speaker.say(f"Timer done: {label}.")
 
         timer_manager = TimerManager(on_fire=on_timer_fire)
         memory_tools = make_memory_tools(memory)
-        tools = build_tool_registry(
-            apps=config.apps,
-            allowed_dirs=config.allowed_search_dirs,
-            timer_manager=timer_manager,
-            memory_tools=memory_tools,
+        tool_kwargs = _compatible_kwargs(
+            build_tool_registry,
+            {
+                "apps": config.apps,
+                "allowed_dirs": config.allowed_search_dirs,
+                "timer_manager": timer_manager,
+                "memory_tools": memory_tools,
+                "routines": getattr(config, "routines", {}),
+                "say_fn": speaker.say,
+            },
         )
+        tools = build_tool_registry(**tool_kwargs)
         brain = BeyondBrain(
             config=config,
             memory=memory,
@@ -117,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
             tools=tools,
             tools_enabled=tools_enabled,
             think_off=think_off,
+            on_state=on_state,
         )
 
         keyboard.add_hotkey("esc", speaker.interrupt)
@@ -124,14 +175,19 @@ def main(argv: list[str] | None = None) -> int:
         speech_input: Any = None
         if not args.text:
             print("Loading speech models (first run downloads them)...")
-            speech_input = SpeechInput(
-                stt_size=config.stt_size,
-                wake_word=config.wake_word,
-                wake_enabled=config.wake_enabled,
-                hotkey=config.hotkey,
-                sample_rate=config.sample_rate,
-                speech_rms=config.speech_rms,
+            speech_kwargs = _compatible_kwargs(
+                SpeechInput,
+                {
+                    "stt_size": config.stt_size,
+                    "wake_word": config.wake_word,
+                    "wake_enabled": config.wake_enabled,
+                    "hotkey": config.hotkey,
+                    "sample_rate": config.sample_rate,
+                    "speech_rms": config.speech_rms,
+                    "on_state": on_state,
+                },
             )
+            speech_input = SpeechInput(**speech_kwargs)
             speech_input.load_models()
 
         history: list[dict[str, Any]] = []
@@ -162,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
         except (KeyboardInterrupt, EOFError):
             print("\nBye.")
     finally:
+        if pill is not None:
+            pill.close()
         if timer_manager is not None:
             timer_manager.shutdown()
         if speaker is not None:

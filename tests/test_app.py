@@ -27,6 +27,7 @@ def _load_app_module():
         },
         "beyond.voice_out": {"Speaker": object},
         "beyond.voice_in": {"SpeechInput": object},
+        "beyond.ui_pill": {"StatusPill": object},
         "beyond.timers": {"TimerManager": object},
         "beyond.tools": {},
         "beyond.tools.registry": {"build_tool_registry": lambda *a, **kw: {}},
@@ -76,6 +77,8 @@ def _fake_config(tmp_path: Path) -> SimpleNamespace:
         speech_rms=None,
         top_k_memories=6,
         memory_dedup_threshold=0.90,
+        pill_enabled=True,
+        routines={"focus": {"volume": 35}},
         allowed_search_dirs=(tmp_path,),
         apps={"notepad": "notepad"},
         base_dir=tmp_path,
@@ -89,14 +92,16 @@ def test_parse_args_defaults_and_flags() -> None:
     assert default_args.text is False
     assert default_args.config is None
     assert default_args.no_wake is False
+    assert default_args.no_pill is False
     assert default_args.list_devices is False
 
     parsed = app_mod.parse_args(
-        ["--text", "--config", "custom.toml", "--no-wake", "--list-devices"]
+        ["--text", "--config", "custom.toml", "--no-wake", "--no-pill", "--list-devices"]
     )
     assert parsed.text is True
     assert parsed.config == Path("custom.toml")
     assert parsed.no_wake is True
+    assert parsed.no_pill is True
     assert parsed.list_devices is True
 
 
@@ -288,6 +293,7 @@ def test_main_voice_mode_and_timer_callback_cleanup_on_error(
     monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
     monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
     monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
+    monkeypatch.setattr(app_mod, "StatusPill", None)
     monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
 
     with pytest.raises(RuntimeError, match="mic disconnected"):
@@ -301,3 +307,185 @@ def test_main_voice_mode_and_timer_callback_cleanup_on_error(
     assert callable(cb)
     cb("pasta")
     assert any("pasta" in msg for msg in spoken_msgs)
+
+
+def test_main_voice_mode_wires_pill_routines_and_closes_pill(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = _fake_config(tmp_path)
+    events: list[str] = []
+    captured_tool_kw: dict[str, object] = {}
+    captured_brain_kw: dict[str, object] = {}
+    captured_speech_kw: dict[str, object] = {}
+    pill_instances: list[object] = []
+
+    class FakeMemoryStore:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def close(self) -> None:
+            events.append("memory:close")
+
+    class FakeSpeaker:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def say(self, text: str) -> int:
+            return 0
+
+        def wait_idle(self) -> bool:
+            return True
+
+        def interrupt(self) -> None:
+            pass
+
+        def close(self) -> None:
+            events.append("speaker:close")
+
+    class FakeTimerManager:
+        def __init__(self, on_fire=None) -> None:
+            pass
+
+        def shutdown(self) -> None:
+            events.append("timers:shutdown")
+
+    class FakeStatusPill:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+            self.states: list[str] = []
+            pill_instances.append(self)
+
+        def start(self) -> None:
+            events.append("pill:start")
+
+        def set_state(self, state: str) -> None:
+            self.states.append(state)
+
+        def close(self) -> None:
+            events.append("pill:close")
+
+    class FakeSpeechInput:
+        def __init__(self, **kwargs: object) -> None:
+            captured_speech_kw.update(kwargs)
+
+        def load_models(self) -> None:
+            pass
+
+        def listen_text(self) -> str:
+            raise KeyboardInterrupt
+
+    class FakeBrain:
+        def __init__(self, **kwargs: object) -> None:
+            captured_brain_kw.update(kwargs)
+
+        def think(self, history: list[dict[str, object]], text: str) -> str:
+            return "ok"
+
+    def fake_build_tool_registry(**kwargs: object) -> dict[str, object]:
+        captured_tool_kw.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(app_mod, "load_config", lambda config_path=None: cfg)
+    monkeypatch.setattr(app_mod, "pick_model", lambda m, explicit=False: m)
+    monkeypatch.setattr(app_mod, "detect_capabilities", lambda m: (True, True))
+    monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
+    monkeypatch.setattr(app_mod, "MemoryStore", FakeMemoryStore)
+    monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
+    monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
+    monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "StatusPill", FakeStatusPill)
+    monkeypatch.setattr(app_mod, "build_tool_registry", fake_build_tool_registry)
+    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
+    monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
+
+    rc = app_mod.main([])
+
+    assert rc == 0
+    assert len(pill_instances) == 1
+    pill = pill_instances[0]
+    assert captured_tool_kw["routines"] == {"focus": {"volume": 35}}
+    assert callable(captured_tool_kw["say_fn"])
+    assert captured_brain_kw["on_state"] == pill.set_state
+    assert captured_speech_kw["on_state"] == pill.set_state
+    assert "pill:start" in events
+    assert "pill:close" in events
+
+
+def test_main_no_pill_flag_skips_status_pill(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = _fake_config(tmp_path)
+    captured_brain_kw: dict[str, object] = {}
+    captured_speech_kw: dict[str, object] = {}
+
+    class FakeMemoryStore:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeSpeaker:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def say(self, text: str) -> int:
+            return 0
+
+        def wait_idle(self) -> bool:
+            return True
+
+        def interrupt(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeTimerManager:
+        def __init__(self, on_fire=None) -> None:
+            pass
+
+        def shutdown(self) -> None:
+            pass
+
+    class FailStatusPill:
+        def __init__(self, **kwargs: object) -> None:
+            raise AssertionError("StatusPill must not be created with --no-pill")
+
+    class FakeSpeechInput:
+        def __init__(self, **kwargs: object) -> None:
+            captured_speech_kw.update(kwargs)
+
+        def load_models(self) -> None:
+            pass
+
+        def listen_text(self) -> str:
+            raise EOFError
+
+    class FakeBrain:
+        def __init__(self, **kwargs: object) -> None:
+            captured_brain_kw.update(kwargs)
+
+        def think(self, history: list[dict[str, object]], text: str) -> str:
+            return "ok"
+
+    monkeypatch.setattr(app_mod, "load_config", lambda config_path=None: cfg)
+    monkeypatch.setattr(app_mod, "pick_model", lambda m, explicit=False: m)
+    monkeypatch.setattr(app_mod, "detect_capabilities", lambda m: (True, True))
+    monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
+    monkeypatch.setattr(app_mod, "MemoryStore", FakeMemoryStore)
+    monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
+    monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
+    monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "StatusPill", FailStatusPill)
+    monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
+    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
+    monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
+
+    rc = app_mod.main(["--no-pill"])
+
+    assert rc == 0
+    assert captured_brain_kw["on_state"] is None
+    assert captured_speech_kw["on_state"] is None

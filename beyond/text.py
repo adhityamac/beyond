@@ -10,6 +10,7 @@ __all__ = [
     "visible_text",
     "clean_for_speech",
     "is_wake",
+    "strip_wake_prefix",
 ]
 
 _SENT_SPLIT = re.compile(r"(?<=[.!?…])\s+|\n+")
@@ -61,3 +62,16 @@ def is_wake(text: str, wake_word: str = "beyond") -> bool:
         difflib.SequenceMatcher(None, cand, target).ratio() >= 0.85
         for cand in candidates
     )
+
+
+def strip_wake_prefix(text: str, wake_word: str = "beyond") -> str:
+    """Strip a leading wake phrase (e.g. 'Hey Beyond,') and return the command."""
+    stripped = text.strip()
+    if not stripped:
+        return ""
+    wake = wake_word.strip()
+    if not wake:
+        return stripped
+    wake_pat = r"\s+".join(re.escape(part) for part in wake.split())
+    pattern = rf"^(?:(?:hey|hi|hello|ok|okay|yo)[\s,]+)?{wake_pat}\b[\s,:;.!?\-—]*"
+    return re.sub(pattern, "", stripped, count=1, flags=re.IGNORECASE).strip()

@@ -84,6 +84,7 @@ class BeyondConfig:
     hotkey: str = "f9"
     wake_enabled: bool = True
     wake_word: str = "beyond"
+    pill_enabled: bool = True
     voice: str = "en-GB-RyanNeural"
     tts_rate: str = "+5%"
     stt_size: str = "small.en"
@@ -95,6 +96,7 @@ class BeyondConfig:
         default_factory=lambda: _resolve_search_dirs(DEFAULT_SEARCH_DIRS)
     )
     apps: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_APPS))
+    routines: dict[str, dict[str, Any]] = field(default_factory=dict)
     base_dir: Path = field(default_factory=_default_base_dir)
     memory_json_path: Path = field(
         default_factory=lambda: _default_base_dir() / "memory.json"
@@ -157,6 +159,8 @@ def load_config(
         cfg.wake_enabled = _parse_bool(toml_data["wake_enabled"], key="wake_enabled")
     if "wake_word" in toml_data:
         cfg.wake_word = str(toml_data["wake_word"])
+    if "pill_enabled" in toml_data:
+        cfg.pill_enabled = _parse_bool(toml_data["pill_enabled"], key="pill_enabled")
     if "voice" in toml_data:
         cfg.voice = str(toml_data["voice"])
     if "tts_rate" in toml_data:
@@ -192,6 +196,19 @@ def load_config(
             merged_apps[str(app_name).lower().strip()] = str(target)
         cfg.apps = merged_apps
 
+    raw_routines = toml_data.get("routines")
+    if raw_routines is not None:
+        if not isinstance(raw_routines, Mapping):
+            raise ValueError("[routines] in config.toml must be a table")
+        parsed_routines: dict[str, dict[str, Any]] = {}
+        for routine_name, spec in raw_routines.items():
+            if not isinstance(spec, Mapping):
+                raise ValueError(f"[routines.{routine_name}] in config.toml must be a table")
+            norm_name = str(routine_name).lower().strip()
+            if norm_name:
+                parsed_routines[norm_name] = dict(spec)
+        cfg.routines = parsed_routines
+
     # Apply BEYOND_* environment overrides.
     if "BEYOND_NAME" in env_map and env_map["BEYOND_NAME"].strip():
         cfg.name = env_map["BEYOND_NAME"].strip()
@@ -214,6 +231,10 @@ def load_config(
         )
     if "BEYOND_WAKE_WORD" in env_map and env_map["BEYOND_WAKE_WORD"].strip():
         cfg.wake_word = env_map["BEYOND_WAKE_WORD"].strip()
+    if "BEYOND_PILL_ENABLED" in env_map and env_map["BEYOND_PILL_ENABLED"].strip():
+        cfg.pill_enabled = _parse_bool(
+            env_map["BEYOND_PILL_ENABLED"], key="BEYOND_PILL_ENABLED"
+        )
     if "BEYOND_VOICE" in env_map and env_map["BEYOND_VOICE"].strip():
         cfg.voice = env_map["BEYOND_VOICE"].strip()
     if "BEYOND_TTS_RATE" in env_map and env_map["BEYOND_TTS_RATE"].strip():

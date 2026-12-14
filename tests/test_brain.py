@@ -315,3 +315,87 @@ def test_think_speaks_fallback_when_reply_empty_and_not_interrupted() -> None:
     assert reply == ""
     assert speaker.spoken == ["Sorry, could you say that again?"]
     assert history[-1] == {"role": "assistant", "content": "(no reply)"}
+
+
+def test_system_prompt_forbids_pre_tool_narration() -> None:
+    brain = BeyondBrain(_make_config(), FakeMemory(), FakeSpeaker(), tools={})
+
+    prompt = brain.system_prompt("open spotify")
+
+    assert "When calling a tool, call it immediately with NO introductory text." in prompt
+    assert "Only speak a brief 1-2 sentence confirmation after the tool result arrives." in prompt
+
+
+def test_think_emits_thinking_speaking_idle_states() -> None:
+    states: list[str] = []
+    speaker = FakeSpeaker()
+
+    def chat_fn(**kwargs: object):
+        yield _chunk("First sentence. ")
+        yield _chunk("Second sentence.")
+
+    brain = BeyondBrain(
+        _make_config(),
+        FakeMemory(),
+        speaker,
+        tools={},
+        chat_fn=chat_fn,
+        on_state=states.append,
+    )
+
+    reply = brain.think([], "Hello")
+
+    assert reply == "First sentence. Second sentence."
+    assert states == ["thinking", "speaking", "idle"]
+
+
+def test_think_emits_idle_on_error_and_ignores_on_state_exceptions() -> None:
+    seen: list[str] = []
+
+    def flaky_on_state(state: str) -> None:
+        seen.append(state)
+        raise RuntimeError("UI closed")
+
+    def failing_chat(**kwargs: object):
+        raise RuntimeError("ollama down")
+
+    brain = BeyondBrain(
+        _make_config(),
+        FakeMemory(),
+        FakeSpeaker(),
+        tools={},
+        chat_fn=failing_chat,
+        on_state=flaky_on_state,
+    )
+
+    with pytest.raises(RuntimeError, match="ollama down"):
+        brain.think([], "Ping")
+
+    assert seen == ["thinking", "idle"]
+
+
+def test_think_respects_custom_max_tool_rounds() -> None:
+    speaker = FakeSpeaker()
+    rounds = 0
+
+    def noop() -> str:
+        return "ok"
+
+    def chat_fn(**kwargs: object):
+        nonlocal rounds
+        rounds += 1
+        return iter([_chunk(f"Step {rounds}. ", tool_calls=[_tool_call("noop", {})])])
+
+    brain = BeyondBrain(
+        _make_config(),
+        FakeMemory(),
+        speaker,
+        tools={"noop": noop},
+        chat_fn=chat_fn,
+        max_tool_rounds=2,
+    )
+
+    reply = brain.think([], "Loop")
+
+    assert rounds == 2
+    assert reply == "Step 1. Step 2."

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beyond.text import clean_for_speech, is_wake, pop_sentences, visible_text
+from beyond.text import clean_for_speech, is_wake, pop_sentences, strip_wake_prefix, visible_text
 
 
 def test_pop_sentences_streaming_and_final() -> None:
@@ -76,3 +76,25 @@ def test_clean_for_speech_url_only_returns_empty() -> None:
 )
 def test_is_wake(heard: str, wake_word: str, expected: bool) -> None:
     assert is_wake(heard, wake_word=wake_word) is expected
+
+
+@pytest.mark.parametrize(
+    ("text", "wake_word", "expected"),
+    [
+        ("beyond", "beyond", ""),
+        ("Beyond.", "beyond", ""),
+        ("hey beyond,", "beyond", ""),
+        ("ok beyond:", "beyond", ""),
+        ("Hey Beyond, open notepad", "beyond", "open notepad"),
+        ("OKAY, BEYOND: set a timer for 5 minutes", "beyond", "set a timer for 5 minutes"),
+        ("beyond open chrome", "beyond", "open chrome"),
+        ("  Hi Beyond! what time is it?  ", "beyond", "what time is it?"),
+        ("beyonders assemble", "beyond", "beyonders assemble"),
+        ("tell me about beyond", "beyond", "tell me about beyond"),
+        ("hey jarvis, status report", "jarvis", "status report"),
+        ("  ", "beyond", ""),
+        ("beyond, hello", "", "beyond, hello"),
+    ],
+)
+def test_strip_wake_prefix(text: str, wake_word: str, expected: str) -> None:
+    assert strip_wake_prefix(text, wake_word=wake_word) == expected

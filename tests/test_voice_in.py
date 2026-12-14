@@ -205,13 +205,14 @@ def test_speech_input_listen_once_hotkey_capture(monkeypatch: pytest.MonkeyPatch
 def test_speech_input_listen_once_wake_word_flow(monkeypatch: pytest.MonkeyPatch) -> None:
     loud = np.full((1600, 1), 0.2, dtype=np.float32)
     quiet = np.full((1600, 1), 0.001, dtype=np.float32)
-    stream_ref: list[object] = []
+    states: list[str] = []
 
     class FakeStream:
         def __init__(self, **kw):
             self.cb = kw["callback"]
 
         def __enter__(self):
+            # 10 loud blocks in ring (triggers wake check), followed by 2 trailing loud + 12 quiet
             for _ in range(10):
                 self.cb(loud, 1600, None, None)
             return self
@@ -219,41 +220,129 @@ def test_speech_input_listen_once_wake_word_flow(monkeypatch: pytest.MonkeyPatch
         def __exit__(self, *args):
             return False
 
+    def fake_transcribe(model, audio, **kw):
+        # Simulate ongoing speech arriving in q while wake_model runs
+        stream_ref[0].cb(loud, 1600, None, None)
+        for _ in range(12):
+            stream_ref[0].cb(quiet, 1600, None, None)
+        return "Hey Beyond"
+
+    stream_ref: list[FakeStream] = []
+
     def make_stream(**kw):
         s = FakeStream(**kw)
         stream_ref.append(s)
         return s
 
-    def fake_beep(sample_rate: int = 16000) -> None:
-        # Simulate command spoken right after beep/drain by feeding via callback
-        # Wait: drain() runs right after beep(), so schedule feeder thread after drain
-        pass
-
-    orig_drain = voice_in.drain
-
-    def drain_then_feed(q):
-        orig_drain(q)
-        cb = stream_ref[0].cb
-        cb(loud, 1600, None, None)
-        for _ in range(12):
-            cb(quiet, 1600, None, None)
-
-    fake_wake_model = SimpleNamespace(
-        transcribe=lambda audio, **kw: ([SimpleNamespace(text="Hey Beyond")], None)
-    )
-
+    beep_calls: list[int] = []
     monkeypatch.setattr(voice_in.sd, "InputStream", make_stream)
     monkeypatch.setattr(voice_in.keyboard, "is_pressed", lambda key: False)
-    monkeypatch.setattr(voice_in, "beep", fake_beep)
-    monkeypatch.setattr(voice_in, "drain", drain_then_feed)
+    monkeypatch.setattr(voice_in, "beep", lambda sr=16000: beep_calls.append(sr))
+    monkeypatch.setattr(voice_in, "transcribe", fake_transcribe)
 
     si = SpeechInput(
         wake_word="beyond",
         wake_enabled=True,
         speech_rms=0.05,
-        wake_model=fake_wake_model,
+        wake_model=object(),
+        on_state=states.append,
     )
     audio, trigger = si.listen_once()
     assert trigger == "wake"
     assert audio is not None
-    assert len(audio) == 13 * 1600
+    # 10 ring blocks + 1 queued loud + 12 quiet blocks = 23 blocks preserved (nothing drained/discarded)
+    assert len(audio) == 23 * 1600
+    assert beep_calls == []
+    assert states == ["listening", "idle"]
+
+
+def test_speech_input_on_state_exception_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken_cb(state: str) -> None:
+        raise RuntimeError("UI closed")
+
+    def broken_stream(**kw):
+        raise OSError("no mic")
+
+    monkeypatch.setattr(voice_in.sd, "InputStream", broken_stream)
+    si = SpeechInput(speech_rms=0.05, wake_enabled=False, on_state=broken_cb)
+    with pytest.raises(RuntimeError, match="Failed to open audio input device"):
+        si.listen_once()
+
+
+def test_speech_input_listen_text_one_breath_and_followup(monkeypatch: pytest.MonkeyPatch) -> None:
+    loud = np.full((1600, 1), 0.2, dtype=np.float32)
+    quiet = np.full((1600, 1), 0.001, dtype=np.float32)
+    beep_calls: list[int] = []
+    states: list[str] = []
+
+    monkeypatch.setattr(voice_in, "beep", lambda sr=16000: beep_calls.append(sr))
+
+    # 1. One-breath "Hey Beyond, open notepad" -> no beep, prefix stripped
+    fake_stt_one_breath = SimpleNamespace(
+        transcribe=lambda audio, **kw: ([SimpleNamespace(text="Hey Beyond, open notepad")], None)
+    )
+    si = SpeechInput(
+        stt_model=fake_stt_one_breath,
+        wake_word="beyond",
+        speech_rms=0.05,
+        on_state=states.append,
+    )
+    monkeypatch.setattr(si, "listen_once", lambda: (np.ones(16000, dtype=np.float32), "wake"))
+    assert si.listen_text() == "open notepad"
+    assert beep_calls == []
+
+    # 2. Wake word only ("Beyond.") -> calls beep(), collects follow-up audio, transcribes command
+    class FollowupStream:
+        def __init__(self, **kw):
+            self.cb = kw["callback"]
+
+        def __enter__(self):
+            self.cb(loud, 1600, None, None)
+            self.cb(loud, 1600, None, None)
+            for _ in range(12):
+                self.cb(quiet, 1600, None, None)
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(voice_in.sd, "InputStream", lambda **kw: FollowupStream(**kw))
+    transcripts = iter(["Beyond.", "check the weather"])
+    fake_stt_followup = SimpleNamespace(
+        transcribe=lambda audio, **kw: ([SimpleNamespace(text=next(transcripts))], None)
+    )
+    si_followup = SpeechInput(
+        stt_model=fake_stt_followup,
+        wake_word="beyond",
+        speech_rms=0.05,
+        on_state=states.append,
+    )
+    monkeypatch.setattr(si_followup, "listen_once", lambda: (np.ones(16000, dtype=np.float32), "wake"))
+    assert si_followup.listen_text() == "check the weather"
+    assert len(beep_calls) == 1
+    assert states == ["listening", "idle"]
+
+    # 3. Wake word only with no follow-up speech -> returns "" instead of "beyond"
+    class EmptyFollowupStream:
+        def __init__(self, **kw):
+            self.cb = kw["callback"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(voice_in.sd, "InputStream", lambda **kw: EmptyFollowupStream(**kw))
+    monkeypatch.setattr(
+        voice_in,
+        "collect_until_silence",
+        lambda q, speech_rms, **kw: None,
+    )
+    fake_stt_empty = SimpleNamespace(
+        transcribe=lambda audio, **kw: ([SimpleNamespace(text="Beyond")], None)
+    )
+    si_empty = SpeechInput(stt_model=fake_stt_empty, wake_word="beyond", speech_rms=0.05)
+    monkeypatch.setattr(si_empty, "listen_once", lambda: (np.ones(16000, dtype=np.float32), "wake"))
+    assert si_empty.listen_text() == ""
+    assert len(beep_calls) == 2

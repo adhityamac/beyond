@@ -153,6 +153,8 @@ class BeyondBrain:
         tools_enabled: bool = True,
         think_off: bool = True,
         chat_fn: Callable[..., Any] | None = None,
+        on_state: Callable[[str], None] | None = None,
+        max_tool_rounds: int = MAX_TOOL_ROUNDS,
     ) -> None:
         self.config = config
         self.memory = memory
@@ -161,6 +163,17 @@ class BeyondBrain:
         self.tools_enabled = tools_enabled
         self.think_off = think_off
         self.chat_fn = chat_fn or ollama.chat
+        self.on_state = on_state
+        self.max_tool_rounds = max(1, int(max_tool_rounds))
+
+    def _emit_state(self, state: str) -> None:
+        """Emit a UI/status state transition safely."""
+        if self.on_state is None:
+            return
+        try:
+            self.on_state(state)
+        except Exception:
+            pass
 
     def system_prompt(self, user_text: str = "") -> str:
         """Build the spoken-assistant system prompt with relevant user memories."""
@@ -175,9 +188,10 @@ class BeyondBrain:
             "never corporate or stiff.\n"
             "Your replies are spoken aloud: one to three short sentences, no markdown, no lists, "
             "no emojis, never read out URLs or file paths.\n"
-            "Use tools when they help and don't narrate that you're calling them. Only say you "
-            "did something if a tool result confirms it. When the user shares something worth "
-            "remembering, call remember.\n\n"
+            "Use tools when they help. When calling a tool, call it immediately with NO "
+            "introductory text. Only speak a brief 1-2 sentence confirmation after the tool "
+            "result arrives. Only say you did something if a tool result confirms it. When the "
+            "user shares something worth remembering, call remember.\n\n"
             f"What you know about the user:\n{facts}\n\nCurrent date and time: {now}"
         )
 
@@ -216,67 +230,82 @@ class BeyondBrain:
             {"role": "system", "content": self.system_prompt(user_text)}
         ] + history[-max_history:]
         final_text = ""
+        last_state: str | None = None
 
-        for _ in range(MAX_TOOL_ROUNDS):
-            buf = ""
-            done_upto = 0
-            calls: list[Any] = []
+        def set_state(state: str) -> None:
+            nonlocal last_state
+            if state != last_state:
+                last_state = state
+                self._emit_state(state)
 
-            for chunk in self._llm_stream(messages):
-                if self.speaker.is_interrupted(gen_id):
-                    break
-                content, tool_calls = _extract_chunk_fields(chunk)
-                if content:
-                    buf += content
-                    vis = visible_text(buf)
-                    sents, rest = pop_sentences(vis[done_upto:])
-                    for sentence in sents:
-                        if self.speaker.is_interrupted(gen_id):
-                            break
-                        self.speaker.say(sentence)
-                    done_upto = len(vis) - len(rest)
-                if tool_calls:
-                    calls.extend(tool_calls)
+        set_state("thinking")
+        try:
+            for _ in range(self.max_tool_rounds):
+                set_state("thinking")
+                buf = ""
+                done_upto = 0
+                calls: list[Any] = []
 
-            vis = visible_text(buf)
-            if not self.speaker.is_interrupted(gen_id):
-                for sentence in pop_sentences(vis[done_upto:], final=True)[0]:
+                for chunk in self._llm_stream(messages):
                     if self.speaker.is_interrupted(gen_id):
                         break
-                    self.speaker.say(sentence)
-            final_text += vis
-            if not calls or self.speaker.is_interrupted(gen_id):
-                break
+                    content, tool_calls = _extract_chunk_fields(chunk)
+                    if content:
+                        buf += content
+                        vis = visible_text(buf)
+                        sents, rest = pop_sentences(vis[done_upto:])
+                        for sentence in sents:
+                            if self.speaker.is_interrupted(gen_id):
+                                break
+                            set_state("speaking")
+                            self.speaker.say(sentence)
+                        done_upto = len(vis) - len(rest)
+                    if tool_calls:
+                        calls.extend(tool_calls)
 
-            parsed_calls = [_parse_tool_call(call) for call in calls]
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": vis,
-                    "tool_calls": [
-                        {"function": {"name": name, "arguments": args}}
-                        for name, args in parsed_calls
-                    ],
-                }
-            )
-            for name, args in parsed_calls:
+                vis = visible_text(buf)
+                if not self.speaker.is_interrupted(gen_id):
+                    for sentence in pop_sentences(vis[done_upto:], final=True)[0]:
+                        if self.speaker.is_interrupted(gen_id):
+                            break
+                        set_state("speaking")
+                        self.speaker.say(sentence)
+                final_text += vis
+                if not calls or self.speaker.is_interrupted(gen_id):
+                    break
+
+                parsed_calls = [_parse_tool_call(call) for call in calls]
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": vis,
+                        "tool_calls": [
+                            {"function": {"name": name, "arguments": args}}
+                            for name, args in parsed_calls
+                        ],
+                    }
+                )
+                for name, args in parsed_calls:
+                    if self.speaker.is_interrupted(gen_id):
+                        break
+                    fn = self.tools.get(name)
+                    try:
+                        result = fn(**args) if fn else f"Unknown tool {name}."
+                    except Exception as exc:  # a failing tool must not crash the assistant
+                        result = f"Tool error: {exc}"
+                    print(f"  [tool] {name}({args}) -> {result}")
+                    messages.append(
+                        {"role": "tool", "tool_name": name, "content": str(result)}
+                    )
                 if self.speaker.is_interrupted(gen_id):
                     break
-                fn = self.tools.get(name)
-                try:
-                    result = fn(**args) if fn else f"Unknown tool {name}."
-                except Exception as exc:  # a failing tool must not crash the assistant
-                    result = f"Tool error: {exc}"
-                print(f"  [tool] {name}({args}) -> {result}")
-                messages.append(
-                    {"role": "tool", "tool_name": name, "content": str(result)}
-                )
-            if self.speaker.is_interrupted(gen_id):
-                break
 
-        if not final_text.strip() and not self.speaker.is_interrupted(gen_id):
-            self.speaker.say("Sorry, could you say that again?")
+            if not final_text.strip() and not self.speaker.is_interrupted(gen_id):
+                set_state("speaking")
+                self.speaker.say("Sorry, could you say that again?")
 
-        visible_reply = final_text.strip()
-        history.append({"role": "assistant", "content": visible_reply or "(no reply)"})
-        return visible_reply
+            visible_reply = final_text.strip()
+            history.append({"role": "assistant", "content": visible_reply or "(no reply)"})
+            return visible_reply
+        finally:
+            set_state("idle")
