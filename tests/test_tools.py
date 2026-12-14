@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from beyond.jobs import JobManager
 from beyond.timers import TimerManager
 from beyond.tools import apps as apps_mod
 from beyond.tools import clipboard as clipboard_mod
@@ -355,6 +356,9 @@ def test_build_tool_registry_contains_all_tools(tmp_path: Path) -> None:
             "cancel_timer",
             "remember",
             "get_active_window",
+            "ui_inspect_window",
+            "ui_click_control",
+            "ui_type_control",
         }
         assert set(registry.keys()) == expected
         for fn in registry.values():
@@ -486,3 +490,25 @@ def test_all_registered_tools_convert_to_ollama_schemas(tmp_path: Path) -> None:
             assert schema.function.name == name
     finally:
         manager.shutdown()
+
+
+def test_build_tool_registry_with_job_manager_registers_job_tools(tmp_path: Path) -> None:
+    from ollama._utils import convert_function_to_tool
+
+    timer_manager = TimerManager()
+    job_manager = JobManager()
+    try:
+        registry = build_tool_registry(
+            apps={"notepad": "notepad"},
+            allowed_dirs=[tmp_path],
+            timer_manager=timer_manager,
+            job_manager=job_manager,
+        )
+        for name in ("start_job", "list_jobs", "cancel_job"):
+            assert name in registry
+            assert callable(registry[name])
+            schema = convert_function_to_tool(registry[name])
+            assert schema.function.name == name
+    finally:
+        job_manager.shutdown()
+        timer_manager.shutdown()

@@ -44,6 +44,21 @@ _GROUP_RULES: tuple[_GroupRule, ...] = (
         ),
     ),
     _GroupRule(
+        groups=frozenset({"windows"}),
+        pattern=re.compile(
+            r"\b(ui|uia|control|controls|button|checkbox|textbox|text box|text field|menu|dialog|click|press|type in|type into|inspect window|ui_inspect_window|ui_click_control|ui_type_control)\b",
+            re.I,
+        ),
+        candidates=(
+            "ui_inspect_window",
+            "ui_click_control",
+            "ui_type_control",
+            "list_windows",
+            "focus_window",
+            "get_active_window",
+        ),
+    ),
+    _GroupRule(
         groups=frozenset({"apps"}),
         pattern=re.compile(
             r"\b(open|launch|start|app|notepad|chrome|edge|vscode|spotify|calculator|paint|explorer)\b",
@@ -117,6 +132,14 @@ _GROUP_RULES: tuple[_GroupRule, ...] = (
         groups=frozenset({"routines"}),
         pattern=re.compile(r"\b(routine|focus mode|macro|routines)\b", re.I),
         candidates=("list_routines", "run_routine", "open_app", "volume_control"),
+    ),
+    _GroupRule(
+        groups=frozenset({"jobs"}),
+        pattern=re.compile(
+            r"\b(job|jobs|background job|background task|pytest|unittest|start_job|list_jobs|cancel_job)\b",
+            re.I,
+        ),
+        candidates=("start_job", "list_jobs", "cancel_job"),
     ),
 )
 

@@ -48,6 +48,12 @@ def _stub_tools() -> dict[str, Callable[..., Any]]:
         "search_notes",
         "index_knowledge",
         "recall_conversations",
+        "start_job",
+        "list_jobs",
+        "cancel_job",
+        "ui_inspect_window",
+        "ui_click_control",
+        "ui_type_control",
     ]
     return {n: (lambda n=n: n) for n in names}
 
@@ -137,3 +143,34 @@ def test_max_tools_cap_and_edge_cases() -> None:
 
     assert select_tools("open notepad", tools, max_tools=0) == []
     assert select_tools("open notepad", {}) == []
+
+
+def test_job_and_uia_intent_routing() -> None:
+    """Job and Windows/UIA intents route cleanly within MAX_ROUTED_TOOLS."""
+    tools = _stub_tools()
+
+    job_tools = select_tools("start a background job with pytest", tools)
+    assert 1 <= len(job_tools) <= MAX_ROUTED_TOOLS
+    assert {"start_job", "list_jobs", "cancel_job"}.issubset({fn() for fn in job_tools})
+
+    list_job_tools = select_tools("list running jobs", tools)
+    assert 1 <= len(list_job_tools) <= MAX_ROUTED_TOOLS
+    assert any(fn() == "list_jobs" for fn in list_job_tools)
+
+    uia_inspect = select_tools("inspect window controls in notepad", tools)
+    assert 1 <= len(uia_inspect) <= MAX_ROUTED_TOOLS
+    assert any(fn() == "ui_inspect_window" for fn in uia_inspect)
+
+    uia_click = select_tools("click the Save button", tools)
+    assert 1 <= len(uia_click) <= MAX_ROUTED_TOOLS
+    assert any(fn() == "ui_click_control" for fn in uia_click)
+
+    uia_type = select_tools("type hello into the search textbox", tools)
+    assert 1 <= len(uia_type) <= MAX_ROUTED_TOOLS
+    assert any(fn() == "ui_type_control" for fn in uia_type)
+
+    multi = select_tools("run pytest job and set a 5 minute timer", tools)
+    multi_names = {fn() for fn in multi}
+    assert len(multi) <= MAX_ROUTED_TOOLS
+    assert "start_job" in multi_names
+    assert "set_timer" in multi_names

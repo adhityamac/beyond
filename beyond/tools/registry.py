@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from beyond.jobs import JobManager
 from beyond.timers import TimerManager
 from beyond.tools.apps import make_app_tools
 from beyond.tools.clipboard import clipboard_read, clipboard_write
 from beyond.tools.files_extra import make_file_extra_tools
+from beyond.tools.job_tools import make_job_tools
 from beyond.tools.routines import make_routine_tools
 from beyond.tools.system import (
     brightness_control,
@@ -18,6 +20,7 @@ from beyond.tools.system import (
     volume_control,
 )
 from beyond.tools.timer_tools import make_timer_tools
+from beyond.tools.uia import UIABackend, make_uia_tools
 from beyond.tools.vision import get_active_window, make_vision_tools
 from beyond.tools.web_reader import make_web_reader_tool
 from beyond.tools.windows import (
@@ -39,6 +42,8 @@ def build_tool_registry(
     proactive_tools: Sequence[Callable] = (),
     knowledge_tools: Sequence[Callable] = (),
     extra_tools: Mapping[str, Callable] | None = None,
+    job_manager: JobManager | None = None,
+    uia_backend: UIABackend | None = None,
 ) -> dict[str, Callable]:
     """Assemble the complete tool dictionary keyed by function name.
 
@@ -59,6 +64,10 @@ def build_tool_registry(
             search_notes, index_knowledge, recall_conversations).
         extra_tools: Optional mapping of additional ``{tool_name: callable}`` tools
             (e.g. dynamically discovered MCP server tools).
+        job_manager: Optional ``JobManager`` to register background job tools
+            (``start_job``, ``list_jobs``, ``cancel_job``).
+        uia_backend: Optional ``UIABackend`` implementation for Windows UI Automation
+            tools (``ui_inspect_window``, ``ui_click_control``, ``ui_type_control``).
 
     Returns:
         Mapping of ``{tool_name: callable}`` suitable for Ollama tool calling.
@@ -66,6 +75,7 @@ def build_tool_registry(
     app_tools = make_app_tools(apps=apps, allowed_dirs=allowed_dirs)
     file_extra_tools = make_file_extra_tools(allowed_dirs)
     timer_tools = make_timer_tools(timer_manager)
+    uia_tools = make_uia_tools(backend=uia_backend)
 
     all_tools: list[Callable] = [
         *app_tools,
@@ -79,10 +89,13 @@ def build_tool_registry(
         system_power,
         make_web_reader_tool(),
         *timer_tools,
+        *uia_tools,
         *memory_tools,
         *proactive_tools,
         *knowledge_tools,
     ]
+    if job_manager is not None:
+        all_tools.extend(make_job_tools(job_manager, allowed_dirs=allowed_dirs))
     if vision_model:
         all_tools.extend(make_vision_tools(model=vision_model))
     else:
