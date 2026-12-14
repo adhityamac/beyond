@@ -413,6 +413,8 @@ def test_load_mcp_tools_skips_disabled_and_isolates_failures() -> None:
     fn = tools["mcp_my_server_search_docs"]
     assert fn.__name__ == "mcp_my_server_search_docs"
     assert fn.__doc__ == "Search local documentation."
+    assert getattr(fn, "taint_source", None) == "mcp"
+    assert fn._tool_meta.group == "mcp"
     assert fn(query="beyond") == 'search-docs:{"query": "beyond"}'
 
     for c in clients:
