@@ -41,6 +41,7 @@ class AppRuntime:
     tray: Any
     stop_requested: threading.Event
     turn_queue: queue.Queue[tuple[str, str]]
+    job_manager: Any = None
 
 
 def build_state_dispatcher(bus: EventBus, pill: Any, logger: Any) -> Any:
@@ -102,6 +103,7 @@ def start_pill_or_hud(
     default_status_pill: Any,
     speech_input: Any = None,
     on_mute: Callable[[bool], None] | None = None,
+    job_manager: Any = None,
 ) -> tuple[Any, bool]:
     """Start either the Qt HUD or fallback StatusPill if enabled."""
     if not getattr(config, "pill_enabled", True) or args.text or args.no_pill:
@@ -141,6 +143,7 @@ def start_pill_or_hud(
                 "backup_dir": bak_dir,
                 "plugins_dir": plugins_dir,
                 "search_root": base_dir,
+                "job_manager": job_manager,
             },
         )
         pill = beyond_hud_cls(**hud_kwargs)
@@ -227,6 +230,7 @@ def cleanup_runtime(runtime: AppRuntime, history: list[dict[str, Any]] | None = 
         speaker=runtime.speaker,
         memory=runtime.memory,
         kb=runtime.kb,
+        job_manager=runtime.job_manager,
         history=history,
     )
 
@@ -241,6 +245,7 @@ def cleanup_resources(
     speaker: Any = None,
     memory: Any = None,
     kb: Any = None,
+    job_manager: Any = None,
     history: list[dict[str, Any]] | None = None,
 ) -> None:
     """Close runtime subsystems in reverse dependency order and save session summary."""
@@ -253,6 +258,7 @@ def cleanup_resources(
         (tray, "stop"),
         (proactive_engine, "stop"),
         (pill, "close"),
+        (job_manager, "shutdown"),
         (timer_manager, "shutdown"),
         (speaker, "close"),
         (memory, "close"),

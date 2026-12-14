@@ -116,6 +116,8 @@ def run_hud_loop(
             except Exception as exc:
                 print(f"Turn error: {exc}")
             finally:
+                if speech_input is not None and callable(getattr(speech_input, "set_speaking", None)):
+                    speech_input.set_speaking(False)
                 turn_done.set()
 
     voice_thread = threading.Thread(

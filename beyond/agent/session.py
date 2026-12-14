@@ -42,6 +42,7 @@ class AgentSession:
         bus: EventBus | None = None,
         on_state: Callable[[str], None] | None = None,
         max_tool_rounds: int | None = None,
+        policy_fn: Callable[..., Any] | None = None,
     ) -> None:
         self.llm = llm
         self.config = config
@@ -61,7 +62,7 @@ class AgentSession:
         self._pending_confirmation: tuple[str, dict[str, Any], float] | None = None
         self.dispatcher = ToolDispatcher(
             self.tools,
-            policy_fn=session_policy_bridge,
+            policy_fn=policy_fn or session_policy_bridge,
             audit_fn=self._on_dispatch_audit,
             bus=bus,
         )
@@ -147,10 +148,14 @@ class AgentSession:
         memories = self.memory.top_relevant(user_text, k=top_k)
         now = datetime.datetime.now().strftime("%A, %d %B %Y, %I:%M %p")
         name = getattr(self.config, "name", "Beyond")
+        model = getattr(self.config, "model", "")
+        extra = f"Current date and time: {now}"
+        if model:
+            extra += f"\nActive LLM model: {model}"
         return build_system_prompt(
             name=name,
             memories=memories,
-            extra_instructions=f"Current date and time: {now}",
+            extra_instructions=extra,
         )
 
     def _handle_pending_confirmation(

@@ -21,6 +21,11 @@ from beyond.app_helpers import (
     start_pill_or_hud,
     start_tray,
 )
+from beyond.app_wiring import (
+    build_job_manager,
+    build_speech_input,
+    load_runtime_plugins,
+)
 from beyond.brain import detect_capabilities, pick_model
 from beyond.cli import parse_args
 from beyond.config import load_config
@@ -84,6 +89,7 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
     pill: Any = None
     tray: Any = None
     proactive_engine: Any = None
+    job_manager: Any = None
     mcp_clients: list[Any] = []
     stop_requested = threading.Event()
     turn_queue: queue.Queue[tuple[str, str]] = queue.Queue()
@@ -104,6 +110,8 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             local_tts_model=getattr(config, "local_tts_model", None),
             local_tts_voices=getattr(config, "local_tts_voices", None),
         )
+        event_bus = EventBus()
+        job_manager = build_job_manager(event_bus, speaker)
         pill, using_qt_hud = start_pill_or_hud(
             config=config,
             args=args,
@@ -112,9 +120,9 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             beyond_hud_cls=BeyondHud,
             status_pill_cls=StatusPill,
             default_status_pill=_DEFAULT_STATUS_PILL,
+            job_manager=job_manager,
         )
 
-        event_bus = EventBus()
         if attach_hud_events is not None and pill is not None:
             attach_hud_events(event_bus, pill)
         on_state = build_state_dispatcher(event_bus, pill, logger)
@@ -132,6 +140,7 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
         mcp_tools: dict[str, Any] = {}
         if mcp_servers := getattr(config, "mcp_servers", None):
             mcp_clients, mcp_tools = load_mcp_tools(mcp_servers)
+        plugin_tools, plugin_policy_fn = load_runtime_plugins(config, logger)
         tools = build_tool_registry(
             apps=config.apps,
             allowed_dirs=config.allowed_search_dirs,
@@ -142,7 +151,7 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             vision_model=config.model,
             proactive_tools=make_proactive_tools(proactive_engine),
             knowledge_tools=make_knowledge_tools(kb, config.knowledge_dirs),
-            extra_tools=mcp_tools,
+            extra_tools={**mcp_tools, **plugin_tools},
         )
         llm = OllamaLLMAdapter(model=model, num_ctx=8192, keep_alive=config.keep_alive)
         brain = AgentSession(
@@ -156,6 +165,7 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             bus=event_bus,
             on_state=on_state,
             max_tool_rounds=getattr(config, "max_tool_rounds", 10),
+            policy_fn=plugin_policy_fn,
         )
 
         keyboard.add_hotkey("esc", speaker.interrupt)
@@ -168,19 +178,14 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
         speech_input: Any = None
         if not args.text:
             print("Loading speech models (first run downloads them)...")
-            speech_input = SpeechInput(
-                stt_size=config.stt_size,
-                wake_word=config.wake_word,
-                wake_enabled=config.wake_enabled,
-                hotkey=config.hotkey,
-                sample_rate=config.sample_rate,
-                speech_rms=config.speech_rms,
-                vad_model_path=getattr(config, "vad_model_path", None),
-                vad_threshold=getattr(config, "vad_threshold", 0.5),
+            speech_input = build_speech_input(
+                SpeechInput,
+                config,
                 on_state=on_state,
-                on_level=getattr(pill, "push_level", None),
+                pill=pill,
+                speaker=speaker,
+                event_bus=event_bus,
             )
-            speech_input.load_models()
 
         speaker.say(f"{config.name} online. What do you need?")
         speaker.wait_idle()
@@ -218,6 +223,7 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             tray=tray,
             stop_requested=stop_requested,
             turn_queue=turn_queue,
+            job_manager=job_manager,
         )
     except Exception:
         cleanup_resources(
@@ -225,6 +231,7 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             tray=tray,
             proactive_engine=proactive_engine,
             pill=pill,
+            job_manager=job_manager,
             timer_manager=timer_manager,
             speaker=speaker,
             memory=memory,
