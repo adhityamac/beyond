@@ -17,10 +17,11 @@ from beyond.core.text import is_wake, strip_wake_prefix
 from beyond.core.types import Audio
 from beyond.ports import STT
 from beyond.vad import VoiceActivityDetector, rms
+from beyond.voice_barge import BargeInGate, create_aec
 
 __all__ = [
-    "SpeechInput", "beep", "calibrate", "collect_until_silence",
-    "drain", "record_held", "rms", "transcribe",
+    "BargeInGate", "SpeechInput", "beep", "calibrate", "collect_until_silence",
+    "create_aec", "drain", "record_held", "rms", "transcribe",
 ]
 
 
@@ -104,11 +105,7 @@ def collect_until_silence(
                 return None
             continue
         blocks.append(blk)
-        is_active = (
-            vad.is_speech(blk, rms_threshold=speech_rms)[0]
-            if vad is not None
-            else rms(blk) > speech_rms
-        )
+        is_active = vad.is_speech(blk, rms_threshold=speech_rms)[0] if vad is not None else rms(blk) > speech_rms
         if is_active:
             heard, quiet = True, 0
         else:
@@ -129,24 +126,36 @@ class SpeechInput:
         stt_model: Any = None, wake_model: Any = None, on_state: Callable[[str], None] | None = None,
         vad_model_path: Path | None = None, vad_threshold: float = 0.5,
         vad: VoiceActivityDetector | None = None, on_level: Callable[[float], None] | None = None,
-        stt: STT | None = None,
+        stt: STT | None = None, aec: Any = None, aec_enabled: bool = True,
+        barge_in_enabled: bool = True, barge_in_threshold: float = 0.85,
+        barge_in_guard_s: float = 0.35, barge_in_min_blocks: int = 2,
+        on_barge_in: Callable[[], None] | None = None, speaker: Any = None,
+        require_aec: bool = True,
     ) -> None:
-        self.stt_size = stt_size
-        self.wake_word = wake_word
-        self.wake_enabled = wake_enabled
-        self.hotkey = hotkey
-        self.sample_rate = sample_rate
+        self.stt_size, self.wake_word, self.wake_enabled = stt_size, wake_word, wake_enabled
+        self.hotkey, self.sample_rate = hotkey, sample_rate
         self.speech_rms: float | None = (
             float(speech_rms) if speech_rms is not None and speech_rms > 0 else None
         )
-        self.stt_model = stt_model
-        self.wake_model = wake_model
-        self.stt = stt
-        self.on_state = on_state
-        self.on_level = on_level
+        self.stt_model, self.wake_model, self.stt = stt_model, wake_model, stt
+        self.on_state, self.on_level = on_state, on_level
         self.vad: VoiceActivityDetector = vad or VoiceActivityDetector(
             model_path=vad_model_path, threshold=vad_threshold, sample_rate=sample_rate
         )
+        self.aec = aec if aec is not None else (create_aec(sample_rate) if aec_enabled else None)
+        self.barge_in_gate = BargeInGate(
+            self.vad, self.aec, on_barge_in=on_barge_in, speaker=speaker,
+            barge_in_enabled=barge_in_enabled, require_aec=require_aec,
+            vad_threshold=barge_in_threshold, guard_window_s=barge_in_guard_s,
+            min_speech_blocks=barge_in_min_blocks,
+        )
+
+    def set_speaking(self, speaking: bool) -> None:
+        """Notify the barge-in gate whether TTS playback is currently active."""
+        if speaking:
+            self.barge_in_gate.notify_tts_start()
+        else:
+            self.barge_in_gate.notify_tts_stop()
 
     def _emit_state(self, state: str) -> None:
         if self.on_state is not None:
@@ -167,10 +176,7 @@ class SpeechInput:
                     pass
 
         try:
-            return sd.InputStream(
-                samplerate=self.sample_rate, channels=1, dtype="float32",
-                blocksize=max(1, self.sample_rate // 10), callback=on_audio,
-            )
+            return sd.InputStream(samplerate=self.sample_rate, channels=1, dtype="float32", blocksize=max(1, self.sample_rate // 10), callback=on_audio)
         except Exception as exc:
             raise RuntimeError(f"Failed to open audio input device: {exc}") from exc
 
@@ -222,9 +228,7 @@ class SpeechInput:
         captured = list(ring) + queued
         tail = captured[-6:]
         if tail and self.vad.is_speech(np.concatenate(tail), rms_threshold=threshold)[0]:
-            trailing = collect_until_silence(
-                q, speech_rms=threshold, no_speech_timeout=1.2, vad=self.vad
-            )
+            trailing = collect_until_silence(q, speech_rms=threshold, no_speech_timeout=1.2, vad=self.vad)
             if trailing is not None:
                 captured.append(trailing)
         return np.concatenate(captured)
@@ -248,17 +252,13 @@ class SpeechInput:
                     if keyboard.is_pressed(self.hotkey):
                         beep(self.sample_rate)
                         return record_held(q, self.hotkey), "hotkey"
+                    if blk is not None and self.barge_in_gate.is_active():
+                        self.barge_in_gate.process_block(blk, speech_rms=threshold)
                     if blk is None or not self.wake_enabled:
                         continue
                     ring.append(blk)
                     now = time.monotonic()
-                    if (
-                        len(ring) >= 10
-                        and (last_check is None or now - last_check > 0.8)
-                        and self.vad.is_speech(
-                            np.concatenate(list(ring)[-6:]), rms_threshold=threshold
-                        )[0]
-                    ):
+                    if len(ring) >= 10 and (last_check is None or now - last_check > 0.8) and self.vad.is_speech(np.concatenate(list(ring)[-6:]), rms_threshold=threshold)[0]:
                         last_check = now
                         captured = self._capture_wake(ring, q, threshold)
                         if captured is not None:

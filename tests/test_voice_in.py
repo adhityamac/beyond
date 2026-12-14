@@ -408,3 +408,136 @@ def test_speech_input_accepts_injected_stt_port(monkeypatch: pytest.MonkeyPatch)
     assert si.listen_text() == "check calendar"
     assert len(calls) == 1
     assert calls[0][1] == "en"
+
+
+def test_barge_in_gate_guard_window_echo_and_elevated_threshold() -> None:
+    from beyond.voice_barge import BargeInGate
+
+    now = [10.0]
+    barge_calls: list[str] = []
+    interrupt_calls: list[str] = []
+
+    class FakeSpeaker:
+        def interrupt(self) -> None:
+            interrupt_calls.append("interrupted")
+
+    class FakeONNXVad:
+        using_onnx = True
+        fallback_rms = 0.012
+
+        def __init__(self) -> None:
+            self.reset_calls = 0
+
+        def reset(self) -> None:
+            self.reset_calls += 1
+
+        def is_speech(self, chunk: np.ndarray, rms_threshold: float | None = None) -> tuple[bool, float]:
+            level = float(np.sqrt(np.mean(np.square(chunk))))
+            # Map amplitude to confidence: 0.05 -> 0.65 (below 0.85), 0.2 -> 0.92 (above 0.85)
+            conf = 0.92 if level >= 0.15 else (0.65 if level >= 0.04 else 0.1)
+            return conf >= 0.5, conf
+
+    # AEC subtracts simulated 0.10 TTS echo, leaving user speech intact
+    def fake_aec(chunk: np.ndarray) -> np.ndarray:
+        return chunk - 0.10
+
+    gate = BargeInGate(
+        FakeONNXVad(),  # type: ignore[arg-type]
+        aec=fake_aec,
+        on_barge_in=lambda: barge_calls.append("barge"),
+        speaker=FakeSpeaker(),
+        vad_threshold=0.85,
+        guard_window_s=0.35,
+        min_speech_blocks=2,
+        clock=lambda: now[0],
+    )
+
+    user_speech = np.full(1600, 0.30, dtype=np.float32)  # after AEC: 0.20 -> conf 0.92
+    tts_echo = np.full(1600, 0.10, dtype=np.float32)     # after AEC: 0.00 -> conf 0.10
+    moderate = np.full(1600, 0.15, dtype=np.float32)     # after AEC: 0.05 -> conf 0.65
+
+    # Not speaking -> inactive
+    assert gate.process_block(user_speech) is False
+
+    # Start speaking -> inside 0.35s guard window, user speech is ignored
+    gate.notify_tts_start()
+    now[0] = 10.20
+    assert gate.process_block(user_speech) is False
+    assert barge_calls == []
+
+    # After guard window: simulated TTS echo does not self-interrupt
+    now[0] = 10.50
+    for _ in range(5):
+        assert gate.process_block(tts_echo) is False
+
+    # Moderate confidence (0.65 < 0.85 elevated threshold) does not trigger
+    for _ in range(3):
+        assert gate.process_block(moderate) is False
+
+    # Verified speech >= 0.85 requires min_speech_blocks=2 consecutive blocks
+    assert gate.process_block(user_speech) is False
+    assert gate.process_block(user_speech) is True
+    assert barge_calls == ["barge"]
+    assert interrupt_calls == ["interrupted"]
+
+
+def test_barge_in_falls_back_when_aec_unavailable() -> None:
+    from beyond.voice_barge import BargeInGate
+
+    gate = BargeInGate(VoiceActivityDetector(threshold=0.5), aec=None, require_aec=True)
+    gate.notify_tts_start()
+    assert gate.is_active() is False
+    loud = np.full(1600, 0.5, dtype=np.float32)
+    assert gate.process_block(loud) is False
+
+
+def test_speech_input_listen_once_triggers_barge_in_during_speaking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loud = np.full((1600, 1), 0.4, dtype=np.float32)
+    barge_calls: list[str] = []
+
+    class FakeStream:
+        def __init__(self, **kw):
+            self.cb = kw["callback"]
+
+        def __enter__(self):
+            self.cb(loud, 1600, None, None)
+            self.cb(loud, 1600, None, None)
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    stream_ref: list[FakeStream] = []
+
+    def make_stream(**kw):
+        s = FakeStream(**kw)
+        stream_ref.append(s)
+        return s
+
+    press_states = iter([False, False, True, True, False])
+
+    def fake_is_pressed(key: str) -> bool:
+        val = next(press_states, False)
+        if val and stream_ref:
+            stream_ref[0].cb(loud, 1600, None, None)
+        return val
+
+    monkeypatch.setattr(voice_in.sd, "InputStream", make_stream)
+    monkeypatch.setattr(voice_in.keyboard, "is_pressed", fake_is_pressed)
+    monkeypatch.setattr(voice_in, "beep", lambda sr=16000: None)
+
+    si = SpeechInput(
+        wake_enabled=False,
+        speech_rms=0.05,
+        aec=lambda chunk: chunk,
+        barge_in_guard_s=0.0,
+        barge_in_min_blocks=2,
+        on_barge_in=lambda: barge_calls.append("barge"),
+    )
+    si.set_speaking(True)
+    audio, trigger = si.listen_once()
+    assert trigger == "hotkey"
+    assert audio is not None
+    assert barge_calls == ["barge"]
