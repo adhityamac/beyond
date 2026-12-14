@@ -13,7 +13,6 @@ import numpy as np
 import sounddevice as sd
 from faster_whisper import WhisperModel
 
-from beyond.adapters.stt_whisper import WhisperSTTAdapter, transcribe
 from beyond.core.text import is_wake, strip_wake_prefix
 from beyond.core.types import Audio
 from beyond.ports import STT
@@ -56,10 +55,23 @@ def calibrate(sample_rate: int = 16000, configured_rms: float | None = None) -> 
     return max(0.012, rms(samples) * 3)
 
 
+def transcribe(
+    model: Any, audio: np.ndarray | None, sample_rate: int = 16000, beam: int = 1, **kw: Any
+) -> str:
+    """Transcribe ``audio`` using ``model`` if at least 0.4s long."""
+    if audio is None or len(audio) < sample_rate * 0.4:
+        return ""
+    if model is None:
+        raise RuntimeError("STT model is not loaded")
+    segs, _ = model.transcribe(
+        audio, vad_filter=True, beam_size=beam,
+        condition_on_previous_text=False, no_speech_threshold=0.6, **kw,
+    )
+    return " ".join(s.text.strip() for s in segs).strip()
+
+
 def record_held(
-    q: queue.Queue[np.ndarray],
-    hotkey: str,
-    is_pressed_fn: Callable[[str], bool] | None = None,
+    q: queue.Queue[np.ndarray], hotkey: str, is_pressed_fn: Callable[[str], bool] | None = None
 ) -> np.ndarray | None:
     """Record audio blocks from ``q`` while ``hotkey`` remains pressed."""
     pressed = is_pressed_fn or keyboard.is_pressed
@@ -75,20 +87,14 @@ def record_held(
 
 
 def collect_until_silence(
-    q: queue.Queue[np.ndarray],
-    speech_rms: float,
-    max_duration: float = 15.0,
-    no_speech_timeout: float = 5.0,
-    silence_blocks: int = 12,
-    vad: VoiceActivityDetector | None = None,
+    q: queue.Queue[np.ndarray], speech_rms: float, max_duration: float = 15.0,
+    no_speech_timeout: float = 5.0, silence_blocks: int = 12, vad: VoiceActivityDetector | None = None,
 ) -> np.ndarray | None:
     """Collect speech after wake detection until silence hysteresis or timeout."""
     if vad is not None:
         vad.reset()
     blocks: list[np.ndarray] = []
-    heard = False
-    quiet = 0
-    start = time.monotonic()
+    heard, quiet, start = False, 0, time.monotonic()
 
     while time.monotonic() - start < max_duration:
         try:
@@ -135,11 +141,7 @@ class SpeechInput:
         )
         self.stt_model = stt_model
         self.wake_model = wake_model
-        self.stt: STT | None = stt or (
-            WhisperSTTAdapter(stt_model, sample_rate=sample_rate, beam=3)
-            if stt_model is not None
-            else None
-        )
+        self.stt = stt
         self.on_state = on_state
         self.on_level = on_level
         self.vad: VoiceActivityDetector = vad or VoiceActivityDetector(
@@ -189,10 +191,8 @@ class SpeechInput:
 
     def load_models(self) -> None:
         """Load faster-whisper models for main STT and optional wake-word detection."""
-        if self.stt is None:
-            if self.stt_model is None:
-                self.stt_model = WhisperModel(self.stt_size, device="cpu", compute_type="int8")
-            self.stt = WhisperSTTAdapter(self.stt_model, sample_rate=self.sample_rate, beam=3)
+        if self.stt is None and self.stt_model is None:
+            self.stt_model = WhisperModel(self.stt_size, device="cpu", compute_type="int8")
         if self.wake_enabled and self.wake_model is None:
             self.wake_model = WhisperModel("tiny.en", device="cpu", compute_type="int8")
 
@@ -202,16 +202,14 @@ class SpeechInput:
         return self.speech_rms
 
     def _capture_wake(
-        self,
-        ring: collections.deque[np.ndarray],
-        q: queue.Queue[np.ndarray],
-        threshold: float,
+        self, ring: collections.deque[np.ndarray], q: queue.Queue[np.ndarray], threshold: float
     ) -> np.ndarray | None:
         if self.wake_model is None:
             return None
         heard = transcribe(
             self.wake_model, np.concatenate(list(ring)),
-            sample_rate=self.sample_rate, language="en", initial_prompt=f"Hey {self.wake_word.capitalize()}.",
+            sample_rate=self.sample_rate, language="en",
+            initial_prompt=f"Hey {self.wake_word.capitalize()}.",
         )
         if not is_wake(heard, self.wake_word):
             return None
@@ -224,7 +222,9 @@ class SpeechInput:
         captured = list(ring) + queued
         tail = captured[-6:]
         if tail and self.vad.is_speech(np.concatenate(tail), rms_threshold=threshold)[0]:
-            trailing = collect_until_silence(q, speech_rms=threshold, no_speech_timeout=1.2, vad=self.vad)
+            trailing = collect_until_silence(
+                q, speech_rms=threshold, no_speech_timeout=1.2, vad=self.vad
+            )
             if trailing is not None:
                 captured.append(trailing)
         return np.concatenate(captured)
@@ -271,17 +271,15 @@ class SpeechInput:
             self._emit_state("idle")
 
     def _transcribe_audio(self, audio: np.ndarray | None) -> str:
-        assert self.stt is not None
-        payload = Audio(samples=audio, sample_rate=self.sample_rate) if audio is not None else None
-        return self.stt.transcribe(payload, language="en")
+        if self.stt is not None:
+            payload = Audio(samples=audio, sample_rate=self.sample_rate) if audio is not None else None
+            return self.stt.transcribe(payload, language="en")
+        return transcribe(self.stt_model, audio, sample_rate=self.sample_rate, beam=3, language="en")
 
     def listen_text(self) -> str:
         """Capture one utterance and transcribe it with the configured STT backend."""
-        if self.stt is None:
-            if self.stt_model is None:
-                raise RuntimeError("STT model is not loaded; call load_models() first.")
-            self.stt = WhisperSTTAdapter(self.stt_model, sample_rate=self.sample_rate, beam=3)
-
+        if self.stt is None and self.stt_model is None:
+            raise RuntimeError("STT model is not loaded; call load_models() first.")
         audio, trigger = self.listen_once()
         text = self._transcribe_audio(audio)
         if trigger != "wake":

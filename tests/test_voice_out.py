@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from beyond.adapters import tts_adapters
+from beyond import tts_synth
 from beyond.core.types import Audio
 from beyond.voice_out import Speaker, synthesize_local_neural, synthesize_sapi
 
@@ -45,7 +45,7 @@ def test_synthesize_sapi_parses_mono_16bit_wav(monkeypatch: pytest.MonkeyPatch) 
         captured_env.update(env or {})
         return SimpleNamespace(returncode=0, stdout=wav_b64, stderr="")
 
-    monkeypatch.setattr(tts_adapters.subprocess, "run", fake_run)
+    monkeypatch.setattr(tts_synth.subprocess, "run", fake_run)
     payload = 'hello "; $(calc.exe)'
     result = synthesize_sapi(payload)
 
@@ -67,7 +67,7 @@ def test_synthesize_sapi_stereo_and_8bit_and_failures(monkeypatch: pytest.Monkey
         called = True
         raise AssertionError("subprocess.run should not be called")
 
-    monkeypatch.setattr(tts_adapters.subprocess, "run", fail_if_called)
+    monkeypatch.setattr(tts_synth.subprocess, "run", fail_if_called)
     assert synthesize_sapi("   https://example.com   ") is None
     assert not called
 
@@ -75,7 +75,7 @@ def test_synthesize_sapi_stereo_and_8bit_and_failures(monkeypatch: pytest.Monkey
     stereo = np.array([100, 200, -300, -400], dtype=np.int16)
     stereo_b64 = base64.b64encode(_make_wav_bytes(stereo, sample_rate=16000, nchannels=2)).decode("ascii")
     monkeypatch.setattr(
-        tts_adapters.subprocess,
+        tts_synth.subprocess,
         "run",
         lambda *a, **kw: SimpleNamespace(returncode=0, stdout=stereo_b64, stderr=""),
     )
@@ -87,7 +87,7 @@ def test_synthesize_sapi_stereo_and_8bit_and_failures(monkeypatch: pytest.Monkey
     pcm8 = np.array([128, 255, 0], dtype=np.uint8)
     pcm8_b64 = base64.b64encode(_make_wav_bytes(pcm8, sample_rate=8000, sampwidth=1)).decode("ascii")
     monkeypatch.setattr(
-        tts_adapters.subprocess,
+        tts_synth.subprocess,
         "run",
         lambda *a, **kw: SimpleNamespace(returncode=0, stdout=pcm8_b64, stderr=""),
     )
@@ -98,7 +98,7 @@ def test_synthesize_sapi_stereo_and_8bit_and_failures(monkeypatch: pytest.Monkey
 
     # Non-zero exit code returns None
     monkeypatch.setattr(
-        tts_adapters.subprocess,
+        tts_synth.subprocess,
         "run",
         lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr="boom"),
     )
@@ -108,7 +108,7 @@ def test_synthesize_sapi_stereo_and_8bit_and_failures(monkeypatch: pytest.Monkey
     def raise_err(*a, **kw):
         raise subprocess.TimeoutExpired(cmd="powershell", timeout=15)
 
-    monkeypatch.setattr(tts_adapters.subprocess, "run", raise_err)
+    monkeypatch.setattr(tts_synth.subprocess, "run", raise_err)
     assert synthesize_sapi("timeout test") is None
 
 
@@ -137,9 +137,9 @@ def test_speaker_uses_persistent_event_loop_and_miniaudio(monkeypatch: pytest.Mo
     def forbid_asyncio_run(*args, **kwargs):
         raise AssertionError("asyncio.run must not be called per sentence")
 
-    monkeypatch.setattr(tts_adapters.edge_tts, "Communicate", FakeCommunicate)
-    monkeypatch.setattr(tts_adapters.miniaudio, "decode", fake_decode)
-    monkeypatch.setattr(tts_adapters.asyncio, "run", forbid_asyncio_run)
+    monkeypatch.setattr(tts_synth.edge_tts, "Communicate", FakeCommunicate)
+    monkeypatch.setattr(tts_synth.miniaudio, "decode", fake_decode)
+    monkeypatch.setattr(asyncio, "run", forbid_asyncio_run)
 
     played: list[tuple[np.ndarray, int]] = []
     with Speaker(
@@ -173,8 +173,8 @@ def test_speaker_falls_back_to_sapi_when_edge_tts_fails(monkeypatch: pytest.Monk
         sapi_calls.append(text)
         return fallback_audio, 22050
 
-    monkeypatch.setattr(tts_adapters.edge_tts, "Communicate", FailingCommunicate)
-    monkeypatch.setattr(tts_adapters, "synthesize_sapi", fake_sapi)
+    monkeypatch.setattr(tts_synth.edge_tts, "Communicate", FailingCommunicate)
+    monkeypatch.setattr("beyond.voice_out.synthesize_sapi", fake_sapi)
 
     played: list[tuple[np.ndarray, int]] = []
     with Speaker(
@@ -307,8 +307,8 @@ def test_speaker_midflight_edge_tts_interrupt_does_not_fallback_to_sapi(
         sapi_called = True
         return None
 
-    monkeypatch.setattr(tts_adapters.edge_tts, "Communicate", SlowCommunicate)
-    monkeypatch.setattr(tts_adapters, "synthesize_sapi", fake_sapi)
+    monkeypatch.setattr(tts_synth.edge_tts, "Communicate", SlowCommunicate)
+    monkeypatch.setattr("beyond.voice_out.synthesize_sapi", fake_sapi)
 
     speaker = Speaker(play_fn=lambda a, sr: None, stop_fn=lambda: None)
     try:
@@ -476,10 +476,10 @@ def test_speaker_tts_engine_modes_and_fallbacks(
             calls.append("sapi")
             return sapi_audio
 
-        monkeypatch.setattr(tts_adapters, "synthesize_local_neural", fake_local)
-        monkeypatch.setattr(tts_adapters.edge_tts, "Communicate", FakeCommunicate)
-        monkeypatch.setattr(tts_adapters.miniaudio, "decode", fake_decode)
-        monkeypatch.setattr(tts_adapters, "synthesize_sapi", fake_sapi)
+        monkeypatch.setattr("beyond.voice_out.synthesize_local_neural", fake_local)
+        monkeypatch.setattr(tts_synth.edge_tts, "Communicate", FakeCommunicate)
+        monkeypatch.setattr(tts_synth.miniaudio, "decode", fake_decode)
+        monkeypatch.setattr("beyond.voice_out.synthesize_sapi", fake_sapi)
 
         with Speaker(
             tts_engine=tts_engine,
