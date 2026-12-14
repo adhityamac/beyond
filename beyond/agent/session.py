@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from beyond.agent._helpers import session_policy_bridge
+from beyond.agent.drafts import DraftStore
 from beyond.agent.guard import ExecutionGuard
 from beyond.agent.loop import AgentLoop
 from beyond.agent.prompts import build_system_prompt
@@ -60,6 +61,7 @@ class AgentSession:
         )
         self.max_tool_rounds = max(1, int(resolved_rounds))
         self._pending_confirmation: tuple[str, dict[str, Any], float] | None = None
+        self.drafts = DraftStore()
         self.dispatcher = ToolDispatcher(
             self.tools,
             policy_fn=policy_fn or session_policy_bridge,
@@ -216,12 +218,21 @@ class AgentSession:
             )
 
         self._emit_event(ConfirmationResolved(tool_name=pending_name, approved=approved))
+        return self._speak_reply(history, reply)
+
+    def _speak_reply(self, history: list[dict[str, Any]], reply: str) -> str:
         self._emit_event(TurnToken(text=reply, role="assistant", done=True))
         self._emit_state("speaking")
         self.speaker.say(reply)
         self._emit_state("idle")
         history.append({"role": "assistant", "content": reply})
         return reply
+
+    def _handle_pending_draft(self, history: list[dict[str, Any]], user_text: str) -> str:
+        executed, reply, draft = self.drafts.try_resolve(user_text)
+        if draft is not None:
+            self._audit(tool=f"draft:{draft.kind}", args={"target": draft.target}, tier="confirm_required", decision="confirmed" if executed else "cancelled", reason="draft resolved", result_summary=reply)
+        return self._speak_reply(history, reply)
 
     def think(self, history: list[dict[str, Any]], user_text: str) -> str:
         """Run one conversational turn through :class:`AgentLoop` and stream to Speaker."""
@@ -231,6 +242,8 @@ class AgentSession:
 
         if self._pending_confirmation is not None:
             return self._handle_pending_confirmation(history, user_text)
+        if self.drafts.has_pending:
+            return self._handle_pending_draft(history, user_text)
 
         apps_cfg = getattr(self.config, "apps", None)
         allowed_apps = apps_cfg.keys() if isinstance(apps_cfg, dict) else None
@@ -244,12 +257,7 @@ class AgentSession:
                 reason="deterministic fast-path match",
                 result_summary=fast.reply,
             )
-            self._emit_event(TurnToken(text=fast.reply, role="assistant", done=True))
-            self._emit_state("speaking")
-            self.speaker.say(fast.reply)
-            self._emit_state("idle")
-            history.append({"role": "assistant", "content": fast.reply})
-            return fast.reply
+            return self._speak_reply(history, fast.reply)
 
         routed_tools = select_tools(user_text, self.tools) if self.tools_enabled else []
         max_history = getattr(self.config, "max_history", 20)

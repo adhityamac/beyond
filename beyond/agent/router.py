@@ -126,7 +126,7 @@ _GROUP_RULES: tuple[_GroupRule, ...] = (
             r"\b(search|google|web|url|http|https|webpage|website|page|fetch|clipboard|copy|paste)\b",
             re.I,
         ),
-        candidates=("search_web", "fetch_webpage", "clipboard_read", "clipboard_write"),
+        candidates=("search_web", "fetch_webpage", "browser_axtree", "clipboard_read", "clipboard_write"),
     ),
     _GroupRule(
         groups=frozenset({"routines"}),

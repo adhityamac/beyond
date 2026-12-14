@@ -8,7 +8,10 @@ from typing import Any, Callable, Mapping, Sequence
 from beyond.jobs import JobManager
 from beyond.timers import TimerManager
 from beyond.tools.apps import make_app_tools
+from beyond.tools.browser_axtree import make_browser_axtree_tool
+from beyond.tools.browser_control import make_browser_control_tools
 from beyond.tools.clipboard import clipboard_read, clipboard_write
+from beyond.tools.connectors import make_connector_tools
 from beyond.tools.files_extra import make_file_extra_tools
 from beyond.tools.job_tools import make_job_tools
 from beyond.tools.routines import make_routine_tools
@@ -44,6 +47,8 @@ def build_tool_registry(
     extra_tools: Mapping[str, Callable] | None = None,
     job_manager: JobManager | None = None,
     uia_backend: UIABackend | None = None,
+    browser_enabled: bool = False,
+    connectors_enabled: bool = False,
 ) -> dict[str, Callable]:
     """Assemble the complete tool dictionary keyed by function name.
 
@@ -96,6 +101,11 @@ def build_tool_registry(
     ]
     if job_manager is not None:
         all_tools.extend(make_job_tools(job_manager, allowed_dirs=allowed_dirs))
+    if browser_enabled:
+        all_tools.append(make_browser_axtree_tool())
+        all_tools.extend(make_browser_control_tools())
+    if connectors_enabled:
+        all_tools.extend(make_connector_tools(allowed_dirs))
     if vision_model:
         all_tools.extend(make_vision_tools(model=vision_model))
     else:

@@ -42,6 +42,9 @@ class AppRuntime:
     stop_requested: threading.Event
     turn_queue: queue.Queue[tuple[str, str]]
     job_manager: Any = None
+    trace_store: Any = None
+    local_server: Any = None
+    telegram_bridge: Any = None
 
 
 def build_state_dispatcher(bus: EventBus, pill: Any, logger: Any) -> Any:
@@ -230,7 +233,9 @@ def cleanup_runtime(runtime: AppRuntime, history: list[dict[str, Any]] | None = 
         speaker=runtime.speaker,
         memory=runtime.memory,
         kb=runtime.kb,
-        job_manager=runtime.job_manager,
+        job_manager=getattr(runtime, "job_manager", None),
+        local_server=getattr(runtime, "local_server", None),
+        telegram_bridge=getattr(runtime, "telegram_bridge", None),
         history=history,
     )
 
@@ -246,6 +251,8 @@ def cleanup_resources(
     memory: Any = None,
     kb: Any = None,
     job_manager: Any = None,
+    local_server: Any = None,
+    telegram_bridge: Any = None,
     history: list[dict[str, Any]] | None = None,
 ) -> None:
     """Close runtime subsystems in reverse dependency order and save session summary."""
@@ -255,6 +262,8 @@ def cleanup_resources(
         except Exception:
             pass
     for obj, method in (
+        (telegram_bridge, "stop"),
+        (local_server, "stop"),
         (tray, "stop"),
         (proactive_engine, "stop"),
         (pill, "close"),

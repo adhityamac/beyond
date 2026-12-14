@@ -11,6 +11,7 @@ from typing import Any
 import keyboard
 import ollama
 
+from beyond.adapters.llm_cloud import HybridLLMAdapter
 from beyond.adapters.llm_ollama import OllamaLLMAdapter
 from beyond.agent.session import AgentSession
 from beyond.app_helpers import (
@@ -21,11 +22,8 @@ from beyond.app_helpers import (
     start_pill_or_hud,
     start_tray,
 )
-from beyond.app_wiring import (
-    build_job_manager,
-    build_speech_input,
-    load_runtime_plugins,
-)
+from beyond.app_wiring import build_job_manager, build_speech_input, load_runtime_plugins
+from beyond.app_wiring_extras import build_llm_adapter, env_flag, wire_optional_subsystems
 from beyond.brain import detect_capabilities, pick_model
 from beyond.cli import parse_args
 from beyond.config import load_config
@@ -90,6 +88,8 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
     tray: Any = None
     proactive_engine: Any = None
     job_manager: Any = None
+    local_server: Any = None
+    telegram_bridge: Any = None
     mcp_clients: list[Any] = []
     stop_requested = threading.Event()
     turn_queue: queue.Queue[tuple[str, str]] = queue.Queue()
@@ -152,8 +152,11 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             proactive_tools=make_proactive_tools(proactive_engine),
             knowledge_tools=make_knowledge_tools(kb, config.knowledge_dirs),
             extra_tools={**mcp_tools, **plugin_tools},
+            browser_enabled=env_flag("BEYOND_BROWSER_ENABLED", default=bool(getattr(config, "browser_enabled", False))),
+            connectors_enabled=env_flag("BEYOND_CONNECTORS_ENABLED", default=bool(getattr(config, "connectors_enabled", False))),
         )
-        llm = OllamaLLMAdapter(model=model, num_ctx=8192, keep_alive=config.keep_alive)
+        local_llm = OllamaLLMAdapter(model=model, num_ctx=8192, keep_alive=config.keep_alive)
+        llm = build_llm_adapter(local_llm, hybrid_cls=HybridLLMAdapter, config=config)
         brain = AgentSession(
             llm=llm,
             config=config,
@@ -166,6 +169,9 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             on_state=on_state,
             max_tool_rounds=getattr(config, "max_tool_rounds", 10),
             policy_fn=plugin_policy_fn,
+        )
+        trace_store, local_server, telegram_bridge = wire_optional_subsystems(
+            event_bus=event_bus, brain=brain, memory=memory, config=config, model=model, logger=logger
         )
 
         keyboard.add_hotkey("esc", speaker.interrupt)
@@ -224,6 +230,9 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             stop_requested=stop_requested,
             turn_queue=turn_queue,
             job_manager=job_manager,
+            trace_store=trace_store,
+            local_server=local_server,
+            telegram_bridge=telegram_bridge,
         )
     except Exception:
         cleanup_resources(
@@ -232,6 +241,8 @@ def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
             proactive_engine=proactive_engine,
             pill=pill,
             job_manager=job_manager,
+            local_server=local_server,
+            telegram_bridge=telegram_bridge,
             timer_manager=timer_manager,
             speaker=speaker,
             memory=memory,

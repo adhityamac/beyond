@@ -233,6 +233,39 @@ class ProactiveEngine:
             return f"It is {time_str}. {', '.join(metric_parts)}. {timer_part}"
         return f"It is {time_str}. {timer_part}"
 
+    def build_grounded_briefing(
+        self,
+        *,
+        extra_sections: dict[str, str] | None = None,
+    ) -> str:
+        """Build a sectioned briefing grounded strictly to observed local state."""
+        now = self._now_fn()
+        metrics = self._safe_metrics()
+        timers = self._safe_timers()
+        with self._lock:
+            watched = sorted(self._watched_processes.keys())
+
+        lines = [
+            "GROUNDING: Summarize only the provided items below; do not invent facts.",
+            f"TIME: {now.strftime('%A, %d %B %Y, %H:%M')}",
+        ]
+        sys_parts = [
+            f"{k}={v}" for k, v in metrics.items() if v is not None
+        ]
+        lines.append(f"SYSTEM: {', '.join(sys_parts) if sys_parts else 'unavailable'}")
+        lines.append(
+            f"TIMERS: {len(timers)} active"
+            + (f" ({', '.join(str(t) for t in timers[:5])})" if timers else "")
+        )
+        lines.append(f"WATCHES: {', '.join(watched) if watched else 'none'}")
+        if extra_sections:
+            for key, val in extra_sections.items():
+                clean_k = str(key).strip().upper()
+                clean_v = str(val).strip()
+                if clean_k and clean_v:
+                    lines.append(f"{clean_k}: {clean_v}")
+        return "\n".join(lines)
+
     def check_once(self) -> list[str]:
         """Run one proactive evaluation cycle and dispatch any due alerts.
 

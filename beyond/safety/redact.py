@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import json
+import os
 import re
 from typing import Any
 
 __all__ = [
     "REDACTED_VALUE",
     "is_luhn_valid",
+    "is_placeholder_address",
     "redact_text",
     "redact_value",
     "sanitize_args",
@@ -118,12 +120,51 @@ def _replace_card(match: re.Match[str]) -> str:
     return raw
 
 
+_ENV_SECRET_KEY_WORDS: tuple[str, ...] = (
+    "KEY",
+    "TOKEN",
+    "PASSWORD",
+    "SECRET",
+    "_ICS",
+)
+_MIN_ENV_SECRET_LEN = 8
+_PLACEHOLDER_ADDRESS_RE = re.compile(
+    r"@(.+\.)?(example\.(com|org|net)|test|invalid|localhost|domain\.com|email\.com)$",
+    re.I,
+)
+
+
+def _env_secret_values() -> list[str]:
+    """Return distinct non-trivial secret values from process environment variables."""
+    values: set[str] = set()
+    for name, raw in os.environ.items():
+        upper = name.upper()
+        if any(word in upper for word in _ENV_SECRET_KEY_WORDS):
+            val = raw.strip()
+            if len(val) >= _MIN_ENV_SECRET_LEN:
+                values.add(val)
+    return sorted(values, key=len, reverse=True)
+
+
+def is_placeholder_address(address: str) -> bool:
+    """Return True if ``address`` uses a reserved or LLM-hallucinated placeholder domain."""
+    clean = (address or "").strip()
+    if not clean or "@" not in clean:
+        return False
+    return bool(_PLACEHOLDER_ADDRESS_RE.search(clean))
+
+
 def redact_text(text: str) -> str:
-    """Scrub API keys, tokens, passwords, OTPs, and payment cards from free-form text."""
+    """Scrub env secrets, API keys, tokens, passwords, OTPs, and payment cards from text."""
     if not text:
         return text
 
-    cleaned = _PRIVATE_KEY_RE.sub(REDACTED_VALUE, text)
+    cleaned = text
+    for secret in _env_secret_values():
+        if secret in cleaned:
+            cleaned = cleaned.replace(secret, REDACTED_VALUE)
+
+    cleaned = _PRIVATE_KEY_RE.sub(REDACTED_VALUE, cleaned)
     for pattern in _TOKEN_PATTERNS:
         cleaned = pattern.sub(REDACTED_VALUE, cleaned)
 

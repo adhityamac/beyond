@@ -67,3 +67,15 @@ Per `AGENTS.md`:
 - **Consequences:**
   - Deleted files remain recoverable from the Windows Recycle Bin.
   - Adds one lightweight pure-Python/Win32 dependency with zero VRAM or runtime daemon impact.
+
+---
+
+## ADR-005: Optional `playwright` dependency for `browser_axtree` tool
+
+- **Status:** Accepted
+- **Date:** 2026-12-14
+- **Context:** Reading dynamic web applications requires live DOM accessibility-tree inspection (`browser_axtree`), which static HTTP fetching (`fetch_webpage`) cannot provide.
+- **Decision:** Add `playwright` as an optional `[project.optional-dependencies].browser` dependency in `pyproject.toml`, lazily imported in `beyond/tools/browser_axtree.py`, with SSRF validation via `validate_public_url()` and bounded output length.
+- **Consequences:**
+  - Core Beyond installs remain lightweight and functional without headless browser binaries.
+  - Users who install `beyond[browser]` and Playwright browsers gain structured AXTree web inspection.

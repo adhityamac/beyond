@@ -24,6 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio"]
+browser = ["playwright"]
 
 [project.scripts]
 beyond = "beyond.cli:main"

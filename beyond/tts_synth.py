@@ -18,6 +18,7 @@ import miniaudio
 import numpy as np
 
 from beyond.core.text import clean_for_speech
+from beyond.voice_fx import apply_voice_fx
 
 AudioData = tuple[np.ndarray, int]
 
@@ -259,9 +260,10 @@ def synth_default_tts(
     is_stale,
 ) -> AudioData | None:
     """Run default ADR-003 TTS fallback chain: local -> edge -> sapi."""
+    audio: AudioData | None = None
     if tts_engine == "sapi":
-        return synth_sapi_fn(cleaned)
-    if tts_engine in ("local", "auto") and (tts_engine == "local" or local_tts_model is not None):
+        audio = synth_sapi_fn(cleaned)
+    elif tts_engine in ("local", "auto") and (tts_engine == "local" or local_tts_model is not None):
         try:
             audio = synth_local_fn(
                 cleaned, model_path=local_tts_model, voices_path=local_tts_voices
@@ -271,12 +273,13 @@ def synth_default_tts(
             audio = None
         if is_stale():
             return None
-        if audio is not None:
-            return audio
-    if tts_engine in ("edge", "auto"):
+    if audio is None and tts_engine in ("edge", "auto"):
         audio, cancelled = synth_edge_fn(cleaned)
         if cancelled or is_stale():
             return None
-        if audio is not None:
-            return audio
-    return None if is_stale() else synth_sapi_fn(cleaned)
+    if audio is None:
+        audio = None if is_stale() else synth_sapi_fn(cleaned)
+    if audio is None:
+        return None
+    samples, sr = audio
+    return apply_voice_fx(samples, sr), sr

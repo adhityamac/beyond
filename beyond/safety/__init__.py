@@ -8,6 +8,8 @@ from typing import Any
 
 from beyond.core.policy import resolve_effective_tier, strip_llm_confirm
 from beyond.safety.audit import AuditLogger, REDACTED_VALUE, sanitize_args, scrub_secrets
+from beyond.safety.injection import InjectionFinding, scan_prompt_injection, wrap_tool_output
+from beyond.safety.redact import is_placeholder_address
 from beyond.safety.sandbox import DEFAULT_DENIED_GLOBS, SandboxViolation, validate_path
 from beyond.safety.undo import atomic_write_text, backup_file, trash_file
 
@@ -16,18 +18,22 @@ __all__ = [
     "AuditLogger",
     "CONFIRM_PREFIX",
     "DEFAULT_DENIED_GLOBS",
+    "InjectionFinding",
     "REDACTED_VALUE",
     "SandboxViolation",
     "atomic_write_text",
     "backup_file",
     "classify_tool_tier",
+    "is_placeholder_address",
     "is_yes_confirmation",
     "require_confirmation",
     "sanitize_args",
+    "scan_prompt_injection",
     "scrub_secrets",
     "strip_llm_confirm",
     "trash_file",
     "validate_path",
+    "wrap_tool_output",
 ]
 
 CONFIRM_PREFIX = "CONFIRM_REQUIRED:"
