@@ -247,3 +247,48 @@ def test_privacy_subcommand(
             expected_confirm,
         )
     ]
+
+
+def test_setup_subcommand_ready_and_strict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`beyond setup` validates Whisper/Silero/Kokoro/Ollama and honors --strict."""
+    cfg = _make_fake_config(tmp_path)
+    cfg.vad_model_path = tmp_path / "silero_vad.onnx"
+    cfg.local_tts_model = tmp_path / "kokoro-v1.0.onnx"
+    cfg.local_tts_voices = tmp_path / "voices-v1.0.bin"
+    for p in (cfg.vad_model_path, cfg.local_tts_model, cfg.local_tts_voices):
+        p.write_bytes(b"ok")
+    monkeypatch.setattr(config, "load_config", lambda: cfg)
+    monkeypatch.setattr(cli.ollama, "list", lambda: {"models": [cfg.model, cfg.embed_model]})
+    monkeypatch.setattr(cli.importlib, "import_module", lambda name: SimpleNamespace(WhisperModel=lambda *a, **kw: None))
+
+    assert cli.main(["setup"]) == 0
+    out = capsys.readouterr().out
+    assert "[PASS] Whisper STT ready" in out
+    assert "[PASS] Silero VAD ready" in out
+    assert "[PASS] Kokoro TTS ready" in out
+    assert f"[PASS] Ollama model ready: {cfg.model}" in out
+
+    cfg.vad_model_path.unlink()
+    assert cli.main(["setup", "--strict"]) == 1
+
+
+def test_setup_subcommand_bootstrap_and_pull(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`beyond setup --bootstrap --pull` downloads missing assets and pulls models."""
+    cfg = _make_fake_config(tmp_path)
+    pulled: list[str] = []
+    monkeypatch.setattr(config, "load_config", lambda: cfg)
+    monkeypatch.setattr(cli.ollama, "list", lambda: {"models": [cfg.model]})
+    monkeypatch.setattr(cli.ollama, "pull", lambda m: pulled.append(m))
+    monkeypatch.setattr(cli.importlib, "import_module", lambda name: SimpleNamespace(WhisperModel=lambda *a, **kw: None))
+    monkeypatch.setattr(cli.urllib.request, "urlretrieve", lambda url, dest: Path(dest).write_bytes(b"data"))
+
+    rc = cli.main(["setup", "--bootstrap", "--pull"])
+    assert rc == 0
+    assert pulled == [cfg.embed_model]
+    assert (tmp_path / "models" / "silero_vad.onnx").exists()
+    assert (tmp_path / "models" / "kokoro-v1.0.onnx").exists()
+    assert "[PASS] Ollama model pulled" in capsys.readouterr().out

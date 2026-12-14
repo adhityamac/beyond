@@ -18,19 +18,39 @@ from beyond.ollama_probe import extract_model_names, extract_running_models, has
 
 __all__ = ["run_doctor"]
 
+_extract_model_names = extract_model_names
+_has_model = has_model
+
+_MIN_VRAM_HEADROOM_BYTES = 512 * 1024 * 1024  # 512 MiB minimum free VRAM
+
+
+def _query_total_vram_bytes() -> int | None:
+    """Return total GPU VRAM in bytes via nvidia-smi, or None if unavailable."""
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            shell=False,
+        )
+        if proc.returncode != 0:
+            return None
+        mib_values = [int(line.strip()) for line in proc.stdout.splitlines() if line.strip()]
+        if not mib_values:
+            return None
+        return sum(mib_values) * 1024 * 1024
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
 
 def _check_python() -> tuple[bool, str]:
     ver = sys.version_info
     ver_str = f"{ver[0]}.{ver[1]}.{ver[2]}"
-    if ver >= (3, 12):
-        return True, f"[PASS] Python {ver_str} (>= 3.12)"
-    return False, f"[FAIL] Python {ver_str} (< 3.12 required)"
+    return (True, f"[PASS] Python {ver_str} (>= 3.12)") if ver >= (3, 12) else (False, f"[FAIL] Python {ver_str} (< 3.12 required)")
 
 
-def _check_ollama(
-    config: Any,
-    list_fn: Callable[[], Any] | None = None,
-) -> tuple[bool, list[str]]:
+def _check_ollama(config: Any, list_fn: Callable[[], Any] | None = None) -> tuple[bool, list[str]]:
     fn = list_fn or ollama.list
     try:
         listed = fn()
@@ -40,22 +60,14 @@ def _check_ollama(
     names = extract_model_names(listed)
     model = str(getattr(config, "model", "") or "")
     embed_model = str(getattr(config, "embed_model", "") or "")
-
     lines = [f"[PASS] Ollama reachable ({len(names)} model(s) installed)"]
     ok = True
-
-    if has_model(names, model):
-        lines.append(f"[PASS] Chat model available: {model}")
-    else:
-        ok = False
-        lines.append(f"[FAIL] Chat model missing: {model}")
-
-    if has_model(names, embed_model):
-        lines.append(f"[PASS] Embed model available: {embed_model}")
-    else:
-        ok = False
-        lines.append(f"[FAIL] Embed model missing: {embed_model}")
-
+    for label, target in (("Chat", model), ("Embed", embed_model)):
+        if has_model(names, target):
+            lines.append(f"[PASS] {label} model available: {target}")
+        else:
+            ok = False
+            lines.append(f"[FAIL] {label} model missing: {target}")
     return ok, lines
 
 
@@ -126,12 +138,16 @@ def _check_optional_tts_vad(config: Any) -> list[str]:
 
 def _check_ollama_gpu_and_env(
     ps_fn: Callable[[], Any] | None = None,
+    vram_info_fn: Callable[[], int | None] | None = None,
+    min_headroom_bytes: int = _MIN_VRAM_HEADROOM_BYTES,
 ) -> tuple[bool, list[str]]:
+    """Verify 100% GPU placement (size_vram == size) and VRAM headroom via /api/ps."""
     lines: list[str] = []
     ok = True
     fn = ps_fn or ollama.ps
     try:
         loaded = extract_running_models(fn())
+        total_vram_used = sum(m.size_vram for m in loaded)
         if not loaded:
             lines.append("[WARN] Ollama is idle (no model loaded); run a prompt to verify 100% GPU")
         for m in loaded:
@@ -140,7 +156,7 @@ def _check_ollama_gpu_and_env(
                 lines.append(
                     f"[FAIL] Embed model {m.model} is using {m.size_vram / 1e6:.0f} MB VRAM; fix: options={{'num_gpu': 0}}"
                 )
-            elif m.size > 0 and m.size_vram < m.size:
+            elif m.size > 0 and m.size_vram != m.size:
                 ok = False
                 pct = int(round(100 * m.size_vram / m.size))
                 lines.append(
@@ -148,6 +164,18 @@ def _check_ollama_gpu_and_env(
                 )
             elif m.size > 0:
                 lines.append(f"[PASS] {m.model} running 100% GPU ({m.size_vram / 1e9:.1f} GB VRAM)")
+        if loaded:
+            total_vram = vram_info_fn() if vram_info_fn is not None else _query_total_vram_bytes()
+            if total_vram is not None and total_vram > 0:
+                headroom = total_vram - total_vram_used
+                used_gb, total_gb, free_gb = total_vram_used / 1e9, total_vram / 1e9, headroom / 1e9
+                if headroom < min_headroom_bytes:
+                    ok = False
+                    lines.append(f"[FAIL] VRAM headroom low: {free_gb:.2f} GB free ({used_gb:.2f}/{total_gb:.2f} GB used)")
+                else:
+                    lines.append(f"[PASS] VRAM headroom: {free_gb:.2f} GB free ({used_gb:.2f}/{total_gb:.2f} GB used)")
+            else:
+                lines.append(f"[INFO] VRAM used by Ollama: {total_vram_used / 1e9:.2f} GB (GPU total unknown; headroom skipped)")
     except Exception:
         lines.append("[INFO] Ollama ps skipped (server idle or unreachable)")
 
@@ -194,6 +222,7 @@ def run_doctor(
     *,
     quick: bool = False,
     ps_fn: Callable[[], Any] | None = None,
+    vram_info_fn: Callable[[], int | None] | None = None,
 ) -> tuple[bool, str]:
     """Run Beyond self-diagnostics and return (all_ok, report_text)."""
     lines: list[str] = []
@@ -208,7 +237,7 @@ def run_doctor(
         lines.extend(ollama_lines)
         all_ok = all_ok and ollama_ok
 
-        gpu_ok, gpu_lines = _check_ollama_gpu_and_env(ps_fn=ps_fn)
+        gpu_ok, gpu_lines = _check_ollama_gpu_and_env(ps_fn=ps_fn, vram_info_fn=vram_info_fn)
         lines.extend(gpu_lines)
         all_ok = all_ok and gpu_ok
 

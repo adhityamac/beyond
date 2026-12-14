@@ -242,6 +242,32 @@ def test_doctor_reports_optional_tts_and_vad_paths(tmp_path: Path) -> None:
     assert "VAD model=" in report and "(found)" in report
 
 
+def test_doctor_vram_headroom_pass_and_low_fail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _make_config(tmp_path)
+    monkeypatch.setenv("OLLAMA_FLASH_ATTENTION", "1")
+    monkeypatch.setenv("OLLAMA_KV_CACHE_TYPE", "q8_0")
+    monkeypatch.setenv("OLLAMA_NUM_PARALLEL", "1")
+    list_fn = lambda: {"models": [cfg.model, cfg.embed_model]}
+    devices_fn = lambda: [{"name": "Mic", "max_input_channels": 1, "max_output_channels": 1}]
+
+    ok, report = run_doctor(
+        cfg, list_fn=list_fn, devices_fn=devices_fn,
+        ps_fn=lambda: {"models": [{"model": cfg.model, "size": 5_000_000_000, "size_vram": 5_000_000_000}]},
+        vram_info_fn=lambda: 8_000_000_000,
+    )
+    assert ok is True
+    assert f"[PASS] {cfg.model} running 100% GPU" in report
+    assert "[PASS] VRAM headroom:" in report
+
+    low_ok, low_report = run_doctor(
+        cfg, list_fn=list_fn, devices_fn=devices_fn,
+        ps_fn=lambda: {"models": [{"model": cfg.model, "size": 7_800_000_000, "size_vram": 7_800_000_000}]},
+        vram_info_fn=lambda: 8_000_000_000,
+    )
+    assert low_ok is False
+    assert "[FAIL] VRAM headroom low:" in low_report
+
+
 # ---------------------------------------------------------------------------
 # autostart tests
 # ---------------------------------------------------------------------------
