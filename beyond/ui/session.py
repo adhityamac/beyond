@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from typing import Any
 
 from beyond.core.events import (
@@ -48,6 +49,26 @@ def run_hud_loop(
     turn_done = threading.Event()
     turn_done.set()
 
+    def _is_muted() -> bool:
+        if speech_input is not None and bool(getattr(speech_input, "muted", False)):
+            return True
+        is_hud_muted = getattr(hud, "is_muted", None)
+        return bool(is_hud_muted()) if callable(is_hud_muted) else False
+
+    if speech_input is not None and getattr(hud, "_on_mute", None) is None:
+        set_on_mute = getattr(hud, "set_on_mute", None)
+        if callable(set_on_mute):
+            def _session_mute(muted: bool) -> None:
+                if callable(getattr(speech_input, "set_muted", None)):
+                    speech_input.set_muted(bool(muted))
+                else:
+                    try:
+                        setattr(speech_input, "muted", bool(muted))
+                    except Exception:
+                        pass
+
+            set_on_mute(_session_mute)
+
     def _voice_worker() -> None:
         in_followup = False
         while not stop_requested.is_set():
@@ -55,6 +76,10 @@ def run_hud_loop(
                 pass
             if stop_requested.is_set():
                 break
+            if speech_input is None or _is_muted():
+                in_followup = False
+                stop_requested.wait(0.05)
+                continue
             try:
                 if in_followup and hasattr(speech_input, "listen_followup"):
                     text = speech_input.listen_followup().strip()

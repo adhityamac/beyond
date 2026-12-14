@@ -111,4 +111,38 @@ def hud_stylesheet() -> str:
         background: rgba(255, 255, 255, 45);
         border-radius: 3px;
     }}
+    QTabWidget::pane {{
+        border: 1px solid {HUD_BORDER};
+        border-radius: 10px;
+        background: transparent;
+    }}
+    QTabBar::tab {{
+        background: rgba(255, 255, 255, 10);
+        color: {HUD_MUTED};
+        border: 1px solid {HUD_BORDER};
+        border-bottom: none;
+        border-top-left-radius: 8px;
+        border-top-right-radius: 8px;
+        padding: 5px 10px;
+        margin-right: 4px;
+        font-size: 12px;
+    }}
+    QTabBar::tab:selected {{
+        background: rgba(255, 255, 255, 24);
+        color: {HUD_TEXT};
+        font-weight: 600;
+    }}
+    QComboBox {{
+        background-color: {HUD_SURFACE};
+        color: {HUD_TEXT};
+        border: 1px solid {HUD_BORDER};
+        border-radius: 8px;
+        padding: 4px 8px;
+        font-size: 12px;
+    }}
+    QCheckBox {{
+        color: {HUD_TEXT};
+        font-size: 12px;
+        spacing: 6px;
+    }}
     """

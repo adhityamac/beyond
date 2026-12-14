@@ -52,6 +52,7 @@ class _HudBridge(QObject):
     confirm_show_signal = Signal(str, str, float)
     confirm_hide_signal = Signal()
     expand_signal = Signal(bool)
+    mute_signal = Signal(bool)
     close_signal = Signal()
 
 

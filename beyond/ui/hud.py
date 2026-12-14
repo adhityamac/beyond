@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 import signal
 import threading
 from typing import Any, Callable
@@ -27,6 +28,10 @@ class BeyondHud:
         on_stop: Callable[[], None] | None = None,
         enabled: bool = True,
         title: str = "Beyond",
+        job_manager: Any = None,
+        audit_logger: Any = None,
+        backup_dir: Path | None = None,
+        search_root: Path | None = None,
     ) -> None:
         self._on_interrupt = on_interrupt
         self._on_text = on_text
@@ -35,11 +40,16 @@ class BeyondHud:
         self._on_stop = on_stop
         self._enabled = bool(enabled)
         self._title = title
+        self._job_manager = job_manager
+        self._audit_logger = audit_logger
+        self._backup_dir = Path(backup_dir) if backup_dir is not None else None
+        self._search_root = Path(search_root) if search_root is not None else None
 
         self._lock = threading.Lock()
         self._state = "idle"
         self._visible = True
         self._expanded = False
+        self._muted = False
         self._closed = False
         self._app: QApplication | None = None
         self._widget: _HudWidget | None = None
@@ -65,7 +75,16 @@ class BeyondHud:
             self._bridge.confirm_show_signal.connect(self._on_confirm_show)
             self._bridge.confirm_hide_signal.connect(self._widget.drawer.confirm_card.clear_prompt)
             self._bridge.expand_signal.connect(self._set_expanded_ui)
+            self._bridge.mute_signal.connect(self._widget.drawer.set_muted)
             self._bridge.close_signal.connect(self._close_ui)
+
+            self._widget.drawer.configure_sources(
+                job_manager=self._job_manager,
+                audit_logger=self._audit_logger,
+                backup_dir=self._backup_dir,
+                search_root=self._search_root,
+            )
+            self._widget.drawer.set_muted(self._muted)
 
             self._widget.drawer.text_submitted.connect(self._handle_text)
             self._widget.drawer.confirmation_decided.connect(self._handle_confirm)
@@ -110,6 +129,43 @@ class BeyondHud:
         with self._lock:
             return self._expanded
 
+    def is_muted(self) -> bool:
+        with self._lock:
+            return self._muted
+
+    def set_muted(self, muted: bool) -> None:
+        with self._lock:
+            self._muted = bool(muted)
+        if self._bridge is not None:
+            self._bridge.mute_signal.emit(bool(muted))
+
+    def set_on_mute(self, callback: Callable[[bool], None] | None) -> None:
+        self._on_mute = callback
+
+    def configure_drawer(
+        self,
+        *,
+        job_manager: Any = None,
+        audit_logger: Any = None,
+        backup_dir: Path | None = None,
+        search_root: Path | None = None,
+    ) -> None:
+        if job_manager is not None:
+            self._job_manager = job_manager
+        if audit_logger is not None:
+            self._audit_logger = audit_logger
+        if backup_dir is not None:
+            self._backup_dir = Path(backup_dir)
+        if search_root is not None:
+            self._search_root = Path(search_root)
+        if self._widget is not None:
+            self._widget.drawer.configure_sources(
+                job_manager=self._job_manager,
+                audit_logger=self._audit_logger,
+                backup_dir=self._backup_dir,
+                search_root=self._search_root,
+            )
+
     def set_state(self, state: str) -> None:
         normalized = str(state or "idle").strip().lower()
         if normalized not in STATE_STYLES:
@@ -138,6 +194,10 @@ class BeyondHud:
     def push_token(self, text: str, role: str = "assistant", done: bool = False) -> None:
         if self._bridge is not None:
             self._bridge.token_signal.emit(text, role, done)
+
+    def push_partial(self, text: str) -> None:
+        """Push a live partial STT user utterance preview into the drawer."""
+        self.push_token(text, role="user", done=False)
 
     def show_confirmation(self, tool_name: str, args_summary: str, timeout_s: float = 20.0) -> None:
         if self._bridge is not None:
@@ -182,8 +242,10 @@ class BeyondHud:
             self._on_confirm(approved)
 
     def _handle_mute(self, muted: bool) -> None:
+        with self._lock:
+            self._muted = bool(muted)
         if self._on_mute is not None:
-            self._on_mute(muted)
+            self._on_mute(bool(muted))
 
     def _trigger_interrupt(self) -> None:
         if self._on_interrupt is not None:

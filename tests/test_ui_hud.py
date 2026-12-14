@@ -119,6 +119,14 @@ def test_attach_hud_events_routes_bus_events() -> None:
     ]
 
 
+class _DummySpeaker:
+    def wait_idle(self) -> None:
+        pass
+
+    def interrupt(self) -> None:
+        pass
+
+
 def test_run_hud_loop_processes_unified_turn_queue() -> None:
     turn_q: queue.Queue[tuple[str, str]] = queue.Queue()
     stop_ev = threading.Event()
@@ -141,13 +149,6 @@ def test_run_hud_loop_processes_unified_turn_queue() -> None:
             history.append({"role": "user", "content": text})
             return "ok"
 
-    class FakeSpeaker:
-        def wait_idle(self) -> None:
-            pass
-
-        def interrupt(self) -> None:
-            pass
-
     class FakeHud:
         def exec_loop(self) -> int:
             turn_q.put(("text", "typed hello"))
@@ -157,13 +158,8 @@ def test_run_hud_loop_processes_unified_turn_queue() -> None:
             return 0
 
     run_hud_loop(
-        hud=FakeHud(),
-        turn_queue=turn_q,
-        stop_requested=stop_ev,
-        speech_input=FakeSpeech(),
-        brain=FakeBrain(),
-        speaker=FakeSpeaker(),
-        history=[],
+        hud=FakeHud(), turn_queue=turn_q, stop_requested=stop_ev,
+        speech_input=FakeSpeech(), brain=FakeBrain(), speaker=_DummySpeaker(), history=[],
     )
     assert set(heard) == {"voice hello", "typed hello"}
 
@@ -192,28 +188,19 @@ def test_hud_drag_moves_window() -> None:
 
         start_pos = w.pos()
         press = QMouseEvent(
-            QMouseEvent.Type.MouseButtonPress,
-            QPointF(20, 15),
+            QMouseEvent.Type.MouseButtonPress, QPointF(20, 15),
             QPointF(start_pos.x() + 20, start_pos.y() + 15),
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.NoModifier,
+            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
         )
         move = QMouseEvent(
-            QMouseEvent.Type.MouseMove,
-            QPointF(60, 45),
+            QMouseEvent.Type.MouseMove, QPointF(60, 45),
             QPointF(start_pos.x() + 60, start_pos.y() + 45),
-            Qt.MouseButton.NoButton,
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.NoModifier,
+            Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
         )
         release = QMouseEvent(
-            QMouseEvent.Type.MouseButtonRelease,
-            QPointF(60, 45),
+            QMouseEvent.Type.MouseButtonRelease, QPointF(60, 45),
             QPointF(start_pos.x() + 60, start_pos.y() + 45),
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.NoButton,
-            Qt.KeyboardModifier.NoModifier,
+            Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
         )
         w.mousePressEvent(press)
         w.mouseMoveEvent(move)
@@ -256,34 +243,50 @@ def test_run_hud_loop_followup_window() -> None:
             heard.append(text)
             return "ok"
 
-    class FakeSpeaker:
-        def wait_idle(self) -> None:
-            pass
-
-        def interrupt(self) -> None:
-            pass
-
     class FakeHud:
         def exec_loop(self) -> int:
             deadline = time.monotonic() + 2.0
             while len(heard) < 2 and time.monotonic() < deadline:
                 time.sleep(0.02)
-            # Wait briefly for second follow-up timeout -> fallback to listen_text
             deadline2 = time.monotonic() + 1.0
             while "listen_text:2" not in events and time.monotonic() < deadline2:
                 time.sleep(0.02)
             return 0
 
     run_hud_loop(
-        hud=FakeHud(),
-        turn_queue=turn_q,
-        stop_requested=stop_ev,
-        speech_input=FakeSpeech(),
-        brain=FakeBrain(),
-        speaker=FakeSpeaker(),
-        history=[],
+        hud=FakeHud(), turn_queue=turn_q, stop_requested=stop_ev,
+        speech_input=FakeSpeech(), brain=FakeBrain(), speaker=_DummySpeaker(), history=[],
     )
     assert heard == ["first question", "follow up question"]
     assert events.index("think:first question") < events.index("listen_followup:1")
     assert events.index("think:follow up question") < events.index("listen_followup:2")
     assert "listen_text:2" in events
+
+
+def test_partial_stt_preview_updates_in_place_and_finalizes() -> None:
+    bus = EventBus()
+    hud = BeyondHud(enabled=True, title="Beyond")
+    hud.start()
+    try:
+        attach_hud_events(bus, hud)
+        drawer = hud._widget.drawer
+        before = drawer._feed_layout.count()
+        bus.publish(TurnToken(text="open", role="user", done=False))
+        _pump_events()
+        assert drawer._feed_layout.count() == before + 1
+        assert drawer._active_user_label is not None
+        assert drawer._active_user_label.text() == "open"
+
+        bus.publish(TurnToken(text="open notepad", role="user", done=False))
+        _pump_events()
+        assert drawer._feed_layout.count() == before + 1
+        assert drawer._active_user_label.text() == "open notepad"
+
+        bus.publish(TurnToken(text="open notepad please", role="user", done=True))
+        _pump_events()
+        assert drawer._feed_layout.count() == before + 1
+        assert drawer._active_user_label is None
+        assert drawer._tabs.count() >= 2
+    finally:
+        hud.close()
+        _pump_events()

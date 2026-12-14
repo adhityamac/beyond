@@ -1,6 +1,9 @@
-"""Expandable chat/transcript drawer with quick text input bar."""
+"""Expandable tabbed chat, Jobs & Undo, and quick input drawer."""
 
 from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -9,16 +12,29 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from beyond.ui.confirm_card import ConfirmationCard
-from beyond.ui.theme import HUD_BOT_BUBBLE, HUD_USER_BUBBLE
+from beyond.ui.jobs_tab import JobsUndoTab
+from beyond.ui.theme import HUD_BORDER, HUD_BOT_BUBBLE, HUD_MUTED, HUD_USER_BUBBLE
+
+
+def _bubble_style(is_user: bool, *, partial: bool = False) -> str:
+    bg = HUD_USER_BUBBLE if is_user else HUD_BOT_BUBBLE
+    if partial:
+        return (
+            f"background-color: {bg}; border: 1px dashed {HUD_BORDER}; "
+            f"color: {HUD_MUTED}; font-style: italic; "
+            "border-radius: 12px; padding: 7px 10px; font-size: 12.5px;"
+        )
+    return f"background-color: {bg}; border-radius: 12px; padding: 7px 10px; font-size: 12.5px;"
 
 
 class TranscriptDrawer(QWidget):
-    """Scrollable conversation drawer + inline confirmation card + text input."""
+    """Tabbed conversation, Jobs & Undo, and confirmation drawer."""
 
     text_submitted = Signal(str)
     confirmation_decided = Signal(bool)
@@ -29,16 +45,25 @@ class TranscriptDrawer(QWidget):
         super().__init__(parent)
         self._muted = False
         self._active_bot_label: QLabel | None = None
+        self._active_user_label: QLabel | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 4, 10, 10)
-        root.setSpacing(8)
+        root.setSpacing(6)
 
-        self.confirm_card = ConfirmationCard(self)
+        self._tabs = QTabWidget(self)
+        root.addWidget(self._tabs, stretch=1)
+
+        chat_page = QWidget(self._tabs)
+        chat_layout = QVBoxLayout(chat_page)
+        chat_layout.setContentsMargins(6, 6, 6, 6)
+        chat_layout.setSpacing(8)
+
+        self.confirm_card = ConfirmationCard(chat_page)
         self.confirm_card.decided.connect(self.confirmation_decided.emit)
-        root.addWidget(self.confirm_card)
+        chat_layout.addWidget(self.confirm_card)
 
-        self._scroll = QScrollArea(self)
+        self._scroll = QScrollArea(chat_page)
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
@@ -49,39 +74,93 @@ class TranscriptDrawer(QWidget):
         self._feed_layout.addStretch(1)
 
         self._scroll.setWidget(self._feed_container)
-        root.addWidget(self._scroll, stretch=1)
+        chat_layout.addWidget(self._scroll, stretch=1)
 
         input_row = QHBoxLayout()
         input_row.setSpacing(6)
 
-        self._input = QLineEdit(self)
+        self._input = QLineEdit(chat_page)
         self._input.setPlaceholderText("Ask Beyond anything...")
         self._input.returnPressed.connect(self._submit_input)
         input_row.addWidget(self._input, stretch=1)
 
-        self._send_btn = QPushButton("Send", self)
+        self._send_btn = QPushButton("Send", chat_page)
         self._send_btn.clicked.connect(self._submit_input)
         input_row.addWidget(self._send_btn)
 
-        self._mute_btn = QPushButton("Mute", self)
+        self._mute_btn = QPushButton("Mute", chat_page)
         self._mute_btn.setCheckable(True)
         self._mute_btn.clicked.connect(self._on_mute_clicked)
         input_row.addWidget(self._mute_btn)
 
-        self._stop_btn = QPushButton("Stop", self)
+        self._stop_btn = QPushButton("Stop", chat_page)
         self._stop_btn.clicked.connect(self.stop_clicked.emit)
         input_row.addWidget(self._stop_btn)
 
-        root.addLayout(input_row)
+        chat_layout.addLayout(input_row)
+        self._tabs.addTab(chat_page, "Chat")
+
+        self.jobs_tab = JobsUndoTab(self._tabs)
+        self._tabs.addTab(self.jobs_tab, "Jobs & Undo")
+        self._tabs.currentChanged.connect(self._on_tab_changed)
+
+    def configure_sources(
+        self,
+        *,
+        job_manager: Any = None,
+        audit_logger: Any = None,
+        backup_dir: Path | None = None,
+        search_root: Path | None = None,
+    ) -> None:
+        """Bind backing stores to the Jobs & Undo inspector tab."""
+        self.jobs_tab.set_sources(
+            job_manager=job_manager,
+            audit_logger=audit_logger,
+            backup_dir=backup_dir,
+            search_root=search_root,
+        )
+
+    def is_muted(self) -> bool:
+        """Return whether the drawer mic-mute toggle is active."""
+        return self._muted
+
+    def set_muted(self, muted: bool) -> None:
+        """Synchronize mute button UI state without re-emitting ``mute_toggled``."""
+        state = bool(muted)
+        self._muted = state
+        self._mute_btn.blockSignals(True)
+        self._mute_btn.setChecked(state)
+        self._mute_btn.setText("Unmute" if state else "Mute")
+        self._mute_btn.blockSignals(False)
 
     def append_token(self, text: str, role: str = "assistant", done: bool = False) -> None:
-        """Append a user utterance or streaming assistant token to the feed."""
+        """Append a live partial/final user utterance or streaming assistant token."""
         if role == "user":
             self._active_bot_label = None
-            if text.strip():
-                self._add_bubble(text.strip(), is_user=True)
+            clean = text.strip()
+            if not done:
+                if clean:
+                    if self._active_user_label is None:
+                        self._active_user_label = self._add_bubble(clean, is_user=True, partial=True)
+                    else:
+                        self._active_user_label.setText(clean)
+                    self._scroll_to_bottom()
+                return
+            if self._active_user_label is not None:
+                if clean:
+                    self._active_user_label.setText(clean)
+                    self._active_user_label.setStyleSheet(_bubble_style(True, partial=False))
+                else:
+                    self._active_user_label.hide()
+                    self._active_user_label.deleteLater()
+                self._active_user_label = None
+                self._scroll_to_bottom()
+                return
+            if clean:
+                self._add_bubble(clean, is_user=True, partial=False)
             return
 
+        self._active_user_label = None
         if text:
             if self._active_bot_label is None:
                 self._active_bot_label = self._add_bubble(text, is_user=False)
@@ -91,16 +170,13 @@ class TranscriptDrawer(QWidget):
         if done:
             self._active_bot_label = None
 
-    def _add_bubble(self, text: str, is_user: bool) -> QLabel:
+    def _add_bubble(self, text: str, is_user: bool, *, partial: bool = False) -> QLabel:
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         label = QLabel(text)
         label.setWordWrap(True)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        bg = HUD_USER_BUBBLE if is_user else HUD_BOT_BUBBLE
-        label.setStyleSheet(
-            f"background-color: {bg}; border-radius: 12px; padding: 7px 10px; font-size: 12.5px;"
-        )
+        label.setStyleSheet(_bubble_style(is_user, partial=partial))
         label.setMaximumWidth(285)
         if is_user:
             row.addStretch(1)
@@ -128,4 +204,9 @@ class TranscriptDrawer(QWidget):
     def _on_mute_clicked(self) -> None:
         self._muted = not self._muted
         self._mute_btn.setText("Unmute" if self._muted else "Mute")
+        self._mute_btn.setChecked(self._muted)
         self.mute_toggled.emit(self._muted)
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self._tabs.widget(index) is self.jobs_tab:
+            self.jobs_tab.refresh()
