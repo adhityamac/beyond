@@ -40,6 +40,35 @@ class TurnCompleted:
     ts: float = field(default_factory=time.time)
 
 
+@dataclass(frozen=True, slots=True)
+class TurnToken:
+    """Emitted for streaming user/assistant text tokens."""
+
+    text: str
+    role: str = "assistant"
+    done: bool = False
+    ts: float = field(default_factory=time.time)
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmationRequested:
+    """Emitted when a tool call requires explicit user confirmation."""
+
+    tool_name: str
+    args_summary: str
+    timeout_s: float = 20.0
+    ts: float = field(default_factory=time.time)
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmationResolved:
+    """Emitted when a pending confirmation is approved or denied."""
+
+    tool_name: str
+    approved: bool
+    ts: float = field(default_factory=time.time)
+
+
 class EventBus:
     """Simple in-process publish/subscribe bus for core events."""
 
