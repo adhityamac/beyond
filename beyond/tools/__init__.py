@@ -16,6 +16,7 @@ from beyond.tools.system import (
 )
 from beyond.tools.timer_tools import make_timer_tools
 from beyond.tools.vision import get_active_window, make_vision_tools
+from beyond.tools.web_reader import fetch_webpage
 from beyond.tools.windows import (
     close_window,
     focus_window,
@@ -29,6 +30,7 @@ __all__ = [
     "clipboard_read",
     "clipboard_write",
     "close_window",
+    "fetch_webpage",
     "focus_window",
     "get_active_window",
     "list_windows",

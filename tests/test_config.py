@@ -39,6 +39,7 @@ def test_load_config_defaults_without_file(tmp_path: Path, monkeypatch: pytest.M
     assert cfg.wake_word == "beyond"
     assert cfg.pill_enabled is True
     assert cfg.routines == {}
+    assert cfg.mcp_servers == {}
     assert cfg.voice == "en-GB-RyanNeural"
     assert cfg.tts_rate == "+5%"
     assert cfg.stt_size == "small.en"
@@ -74,6 +75,7 @@ def test_load_config_from_example_toml(tmp_path: Path, monkeypatch: pytest.Monke
     assert cfg.model_explicit is True
     assert cfg.pill_enabled is True
     assert "focus mode" in cfg.routines
+    assert cfg.mcp_servers == {}
     assert cfg.low_battery_threshold == 20
     assert cfg.high_ram_threshold == 90
     assert cfg.briefing_times == ()
@@ -299,4 +301,42 @@ def test_knowledge_dirs_toml_override_and_validation(
 
     (tmp_path / "config.toml").write_text('knowledge_dirs = "Notes"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="knowledge_dirs"):
+        load_config(base_dir=tmp_path, env={})
+
+
+def test_mcp_servers_parsing_and_validation(tmp_path: Path) -> None:
+    (tmp_path / "config.toml").write_text(
+        """
+[mcp_servers.filesystem]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "C:/Docs"]
+enabled = true
+
+[mcp_servers.disabled_srv]
+command = "python"
+enabled = false
+""",
+        encoding="utf-8",
+    )
+    cfg = load_config(base_dir=tmp_path, env={})
+    assert cfg.mcp_servers == {
+        "filesystem": {
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:/Docs"],
+            "enabled": True,
+        },
+        "disabled_srv": {
+            "command": "python",
+            "enabled": False,
+        },
+    }
+
+    (tmp_path / "config.toml").write_text('mcp_servers = "invalid"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[mcp_servers\]"):
+        load_config(base_dir=tmp_path, env={})
+
+    (tmp_path / "config.toml").write_text(
+        '[mcp_servers]\nbad = "not-a-table"\n', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match=r"\[mcp_servers\.bad\]"):
         load_config(base_dir=tmp_path, env={})

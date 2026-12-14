@@ -19,6 +19,7 @@ from beyond.tools.system import (
 )
 from beyond.tools.timer_tools import make_timer_tools
 from beyond.tools.vision import get_active_window, make_vision_tools
+from beyond.tools.web_reader import fetch_webpage
 from beyond.tools.windows import (
     close_window,
     focus_window,
@@ -37,6 +38,7 @@ def build_tool_registry(
     vision_model: str | None = None,
     proactive_tools: Sequence[Callable] = (),
     knowledge_tools: Sequence[Callable] = (),
+    extra_tools: Mapping[str, Callable] | None = None,
 ) -> dict[str, Callable]:
     """Assemble the complete tool dictionary keyed by function name.
 
@@ -55,6 +57,8 @@ def build_tool_registry(
             watch_process, briefing_now).
         knowledge_tools: Optional sequence of knowledge tool callables (e.g.
             search_notes, index_knowledge, recall_conversations).
+        extra_tools: Optional mapping of additional ``{tool_name: callable}`` tools
+            (e.g. dynamically discovered MCP server tools).
 
     Returns:
         Mapping of ``{tool_name: callable}`` suitable for Ollama tool calling.
@@ -73,6 +77,7 @@ def build_tool_registry(
         media_control,
         brightness_control,
         system_power,
+        fetch_webpage,
         *timer_tools,
         *memory_tools,
         *proactive_tools,
@@ -93,4 +98,8 @@ def build_tool_registry(
         )
         all_tools.extend(routine_tools)
 
-    return {fn.__name__: fn for fn in all_tools}
+    registry = {fn.__name__: fn for fn in all_tools}
+    if extra_tools:
+        for name, fn in extra_tools.items():
+            registry[str(name)] = fn
+    return registry

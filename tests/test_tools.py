@@ -349,6 +349,7 @@ def test_build_tool_registry_contains_all_tools(tmp_path: Path) -> None:
             "media_control",
             "brightness_control",
             "system_power",
+            "fetch_webpage",
             "set_timer",
             "list_timers",
             "cancel_timer",
@@ -438,5 +439,30 @@ def test_build_tool_registry_accepts_knowledge_tools(tmp_path: Path) -> None:
         )
         assert registry["search_notes"] is search_notes
         assert registry["recall_conversations"] is recall_conversations
+    finally:
+        manager.shutdown()
+
+
+def test_build_tool_registry_accepts_extra_tools_and_exports_fetch_webpage(
+    tmp_path: Path,
+) -> None:
+    from beyond import tools as tools_pkg
+
+    assert callable(tools_pkg.fetch_webpage)
+
+    def mcp_demo_ping(host: str) -> str:
+        """Ping a host via MCP."""
+        return f"pong:{host}"
+
+    manager = TimerManager()
+    try:
+        registry = build_tool_registry(
+            apps={"notepad": "notepad"},
+            allowed_dirs=[tmp_path],
+            timer_manager=manager,
+            extra_tools={"mcp_demo_ping": mcp_demo_ping},
+        )
+        assert registry["fetch_webpage"] is tools_pkg.fetch_webpage
+        assert registry["mcp_demo_ping"] is mcp_demo_ping
     finally:
         manager.shutdown()

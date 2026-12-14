@@ -111,6 +111,7 @@ class BeyondConfig:
     )
     apps: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_APPS))
     routines: dict[str, dict[str, Any]] = field(default_factory=dict)
+    mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
     base_dir: Path = field(default_factory=_default_base_dir)
     memory_json_path: Path = field(
         default_factory=lambda: _default_base_dir() / "memory.json"
@@ -250,6 +251,21 @@ def load_config(
             if norm_name:
                 parsed_routines[norm_name] = dict(spec)
         cfg.routines = parsed_routines
+
+    raw_mcp_servers = toml_data.get("mcp_servers")
+    if raw_mcp_servers is not None:
+        if not isinstance(raw_mcp_servers, Mapping):
+            raise ValueError("[mcp_servers] in config.toml must be a table")
+        parsed_mcp_servers: dict[str, dict[str, Any]] = {}
+        for server_name, spec in raw_mcp_servers.items():
+            if not isinstance(spec, Mapping):
+                raise ValueError(
+                    f"[mcp_servers.{server_name}] in config.toml must be a table"
+                )
+            norm_name = str(server_name).strip()
+            if norm_name:
+                parsed_mcp_servers[norm_name] = dict(spec)
+        cfg.mcp_servers = parsed_mcp_servers
 
     # Apply BEYOND_* environment overrides.
     if "BEYOND_NAME" in env_map and env_map["BEYOND_NAME"].strip():

@@ -31,6 +31,8 @@ def _load_app_module():
         "beyond.ui_pill": {"StatusPill": object},
         "beyond.proactive": {"ProactiveEngine": object},
         "beyond.timers": {"TimerManager": object},
+        "beyond.plugins": {},
+        "beyond.plugins.mcp_bridge": {"load_mcp_tools": lambda *a, **kw: ([], {})},
         "beyond.tools": {},
         "beyond.tools.knowledge_tools": {"make_knowledge_tools": lambda *a, **kw: ()},
         "beyond.tools.proactive_tools": {"make_proactive_tools": lambda *a, **kw: ()},
@@ -83,6 +85,7 @@ def _fake_config(tmp_path: Path) -> SimpleNamespace:
         memory_dedup_threshold=0.90,
         pill_enabled=True,
         routines={"focus": {"volume": 35}},
+        mcp_servers={},
         low_battery_threshold=20,
         high_ram_threshold=90,
         briefing_times=("09:00",),
@@ -646,3 +649,125 @@ def test_main_no_pill_flag_skips_status_pill(
     assert rc == 0
     assert captured_brain_kw["on_state"] is None
     assert captured_speech_kw["on_state"] is None
+
+
+def test_main_loads_mcp_tools_and_closes_clients_in_finally(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = _fake_config(tmp_path)
+    cfg.mcp_servers = {
+        "filesystem": {"command": "npx", "args": ["-y", "server-fs"]},
+    }
+    captured_tool_kw: dict[str, object] = {}
+    closed_clients: list[str] = []
+
+    class FakeMCPClient:
+        def __init__(self, name: str, fail_close: bool = False) -> None:
+            self.name = name
+            self.fail_close = fail_close
+
+        def close(self) -> None:
+            closed_clients.append(self.name)
+            if self.fail_close:
+                raise RuntimeError("close failed")
+
+    def fake_mcp_tool(path: str) -> str:
+        """Read via MCP."""
+        return path
+
+    client_a = FakeMCPClient("fs", fail_close=True)
+    client_b = FakeMCPClient("git")
+    load_calls: list[object] = []
+
+    def fake_load_mcp_tools(servers_cfg: object) -> tuple[list[FakeMCPClient], dict[str, object]]:
+        load_calls.append(servers_cfg)
+        return [client_a, client_b], {"mcp_filesystem_read": fake_mcp_tool}
+
+    class FakeMemoryStore:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeKnowledgeBase:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+            return 1
+
+        def close(self) -> None:
+            pass
+
+    class FakeSpeaker:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def say(self, text: str) -> int:
+            return 0
+
+        def wait_idle(self) -> bool:
+            return True
+
+        def interrupt(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeTimerManager:
+        def __init__(self, on_fire=None) -> None:
+            pass
+
+        def list_timers(self) -> list[dict[str, object]]:
+            return []
+
+        def shutdown(self) -> None:
+            pass
+
+    class FakeProactiveEngine:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+    class FakeBrain:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def think(self, history: list[dict[str, object]], text: str) -> str:
+            return "ok"
+
+    def fake_build_tool_registry(**kwargs: object) -> dict[str, object]:
+        captured_tool_kw.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(app_mod, "load_config", lambda config_path=None: cfg)
+    monkeypatch.setattr(app_mod, "pick_model", lambda m, explicit=False: m)
+    monkeypatch.setattr(app_mod, "detect_capabilities", lambda m: (True, True))
+    monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
+    monkeypatch.setattr(app_mod, "MemoryStore", FakeMemoryStore)
+    monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
+    monkeypatch.setattr(app_mod, "KnowledgeBase", FakeKnowledgeBase)
+    monkeypatch.setattr(app_mod, "make_knowledge_tools", lambda kb, dirs: ())
+    monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
+    monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
+    monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
+    monkeypatch.setattr(app_mod, "load_mcp_tools", fake_load_mcp_tools)
+    monkeypatch.setattr(app_mod, "build_tool_registry", fake_build_tool_registry)
+    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
+    monkeypatch.setattr(builtins, "input", lambda prompt="": (_ for _ in ()).throw(EOFError))
+
+    rc = app_mod.main(["--text", "--no-pill"])
+
+    assert rc == 0
+    assert load_calls == [cfg.mcp_servers]
+    assert captured_tool_kw["extra_tools"] == {"mcp_filesystem_read": fake_mcp_tool}
+    assert closed_clients == ["fs", "git"]

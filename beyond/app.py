@@ -16,6 +16,7 @@ from beyond.brain import BeyondBrain, detect_capabilities, pick_model
 from beyond.config import load_config
 from beyond.knowledge import KnowledgeBase
 from beyond.memory import MemoryStore, make_memory_tools
+from beyond.plugins.mcp_bridge import load_mcp_tools
 from beyond.proactive import ProactiveEngine
 from beyond.timers import TimerManager
 from beyond.tools.knowledge_tools import make_knowledge_tools
@@ -134,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     timer_manager: Any = None
     pill: Any = None
     proactive_engine: Any = None
+    mcp_clients: list[Any] = []
     history: list[dict[str, Any]] = []
 
     try:
@@ -190,6 +192,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         memory_tools = make_memory_tools(memory)
+        mcp_tools: dict[str, Any] = {}
+        mcp_servers = getattr(config, "mcp_servers", None)
+        if mcp_servers:
+            mcp_clients, mcp_tools = load_mcp_tools(mcp_servers)
         tool_kwargs = _compatible_kwargs(
             build_tool_registry,
             {
@@ -202,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
                 "vision_model": config.model,
                 "proactive_tools": make_proactive_tools(proactive_engine),
                 "knowledge_tools": make_knowledge_tools(kb, config.knowledge_dirs),
+                "extra_tools": mcp_tools,
             },
         )
         tools = build_tool_registry(**tool_kwargs)
@@ -264,6 +271,11 @@ def main(argv: list[str] | None = None) -> int:
         except (KeyboardInterrupt, EOFError):
             print("\nBye.")
     finally:
+        for client in mcp_clients:
+            try:
+                client.close()
+            except Exception:
+                pass
         if proactive_engine is not None:
             proactive_engine.stop()
         if pill is not None:

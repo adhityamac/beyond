@@ -49,3 +49,9 @@ spotify = "spotify"
 [routines."focus mode"]
 apps = ["vscode"]
 say = "Focus mode enabled."
+
+# External MCP (Model Context Protocol) stdio servers
+# [mcp_servers.filesystem]
+# enabled = false
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "C:/Users/you/Documents"]
