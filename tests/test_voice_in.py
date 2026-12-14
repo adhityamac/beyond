@@ -92,7 +92,15 @@ def test_transcribe_validates_duration_model_and_joins_segments() -> None:
 
     text = transcribe(FakeModel(), long_audio, sample_rate=16000, beam=3, language="en")
     assert text == "hello world"
-    assert calls == [{"vad_filter": True, "beam_size": 3, "language": "en"}]
+    assert calls == [
+        {
+            "vad_filter": True,
+            "beam_size": 3,
+            "condition_on_previous_text": False,
+            "no_speech_threshold": 0.6,
+            "language": "en",
+        }
+    ]
 
 
 def test_collect_until_silence_stops_after_hysteresis() -> None:

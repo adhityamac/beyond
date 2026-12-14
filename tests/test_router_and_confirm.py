@@ -41,7 +41,9 @@ def test_select_tools_caps_at_six_and_routes_by_intent() -> None:
 
 def test_confirmation_helpers() -> None:
     assert is_yes_confirmation("Yes.") is True
-    assert is_yes_confirmation("  go ahead ") is True
+    assert is_yes_confirmation("  confirm ") is True
+    assert is_yes_confirmation("yeah") is False
+    assert is_yes_confirmation("ok") is False
     assert is_yes_confirmation("no, stop") is False
     assert strip_llm_confirm({"path": "a.txt", "confirm": True}) == {"path": "a.txt"}
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import re
+import time
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
@@ -183,7 +184,7 @@ class BeyondBrain:
             else max_tool_rounds
         )
         self.max_tool_rounds = max(1, int(resolved_rounds))
-        self._pending_confirmation: tuple[str, dict[str, Any]] | None = None
+        self._pending_confirmation: tuple[str, dict[str, Any], float] | None = None
 
     def _emit_state(self, state: str) -> None:
         """Emit a UI/status state transition safely."""
@@ -256,9 +257,12 @@ class BeyondBrain:
         history.append({"role": "user", "content": user_text})
 
         if self._pending_confirmation is not None:
-            pending_name, pending_args = self._pending_confirmation
+            pending_name, pending_args, requested_at = self._pending_confirmation
             self._pending_confirmation = None
-            if is_yes_confirmation(user_text):
+            timeout_s = float(getattr(self.config, "confirm_timeout_s", 20.0))
+            if time.monotonic() - requested_at > timeout_s:
+                reply = "Confirmation timed out. Action cancelled."
+            elif is_yes_confirmation(user_text):
                 fn = self.tools.get(pending_name)
                 try:
                     result = (
@@ -344,7 +348,7 @@ class BeyondBrain:
                         break
                     clean_args = strip_llm_confirm(args)
                     if classify_tool_tier(name, clean_args) == ActionTier.CONFIRM_REQUIRED:
-                        self._pending_confirmation = (name, clean_args)
+                        self._pending_confirmation = (name, clean_args, time.monotonic())
                         result = (
                             f"CONFIRM_REQUIRED: Ask the user to confirm {name} "
                             f"with {clean_args}. Do not retry until the user says yes."

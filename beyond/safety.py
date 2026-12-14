@@ -29,12 +29,12 @@ def require_confirmation(action_desc: str, confirmed: bool) -> str | None:
 
 
 _YES_CONFIRMATIONS = frozenset(
-    {"yes", "yeah", "yep", "yup", "confirm", "confirmed", "proceed", "do it", "go ahead", "ok", "okay", "sure"}
+    {"yes", "confirm", "confirmed", "yes confirm", "yes do it", "proceed", "confirm action"}
 )
 
 
 def is_yes_confirmation(text: str) -> bool:
-    """Return True if the raw user utterance is an explicit affirmative confirmation."""
+    """Return True if the raw user utterance is an explicit confirmation phrase."""
     norm = " ".join(text.lower().strip().rstrip(".!,").split())
     return norm in _YES_CONFIRMATIONS
 

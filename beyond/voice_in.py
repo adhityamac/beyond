@@ -93,7 +93,14 @@ def transcribe(
         return ""
     if model is None:
         raise RuntimeError("STT model is not loaded")
-    segs, _ = model.transcribe(audio, vad_filter=True, beam_size=beam, **kw)
+    segs, _ = model.transcribe(
+        audio,
+        vad_filter=True,
+        beam_size=beam,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.6,
+        **kw,
+    )
     return " ".join(s.text.strip() for s in segs).strip()
 
 
@@ -271,6 +278,7 @@ class SpeechInput:
                         blk = None
 
                     if keyboard.is_pressed(self.hotkey):
+                        beep(self.sample_rate)
                         return record_held(q, self.hotkey), "hotkey"
 
                     if blk is None or not self.wake_enabled:
