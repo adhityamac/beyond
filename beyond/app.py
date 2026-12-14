@@ -112,6 +112,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Run self-diagnostics and exit.",
     )
     parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="Skip slow network/model checks during --doctor.",
+    )
+    parser.add_argument(
         "--install-startup",
         action="store_true",
         help="Install Beyond into the Windows Startup folder and exit.",
@@ -151,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
 
     config = load_config(config_path=args.config)
     if args.doctor:
-        ok, report = run_doctor(config)
+        ok, report = run_doctor(config, quick=True) if args.quick else run_doctor(config)
         print(report)
         return 0 if ok else 1
 

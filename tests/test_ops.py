@@ -108,6 +108,7 @@ def test_doctor_all_ok(tmp_path: Path) -> None:
         cfg,
         list_fn=lambda: fake_models,
         devices_fn=lambda: fake_devices,
+        ps_fn=lambda: {"models": []},
     )
     assert ok is True
     assert "[PASS] Python" in report
@@ -118,6 +119,33 @@ def test_doctor_all_ok(tmp_path: Path) -> None:
     assert "[PASS] SQLite memory_db_path writable" in report
     assert "[INFO] TTS engine=" in report
     assert "[INFO] VAD model=" in report
+
+
+def test_doctor_gpu_split_fails_and_quick_skips_ollama(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    monkeypatch.setenv("OLLAMA_FLASH_ATTENTION", "1")
+    monkeypatch.setenv("OLLAMA_KV_CACHE_TYPE", "q8_0")
+    monkeypatch.setenv("OLLAMA_NUM_PARALLEL", "1")
+
+    ok, report = run_doctor(
+        cfg,
+        list_fn=lambda: {"models": [cfg.model, cfg.embed_model]},
+        devices_fn=lambda: [{"name": "Mic", "max_input_channels": 1, "max_output_channels": 1}],
+        ps_fn=lambda: {"models": [{"model": cfg.model, "size": 3_000_000_000, "size_vram": 1_500_000_000}]},
+    )
+    assert ok is False
+    assert "[FAIL] qwen35-abl-32k GPU split (50% VRAM)" in report
+    assert "[PASS] Ollama env" in report
+
+    ok_quick, report_quick = run_doctor(
+        cfg,
+        list_fn=lambda: (_ for _ in ()).throw(RuntimeError("should not run")),
+        quick=True,
+    )
+    assert ok_quick is True
+    assert "[PASS] Python" in report_quick
 
 
 def test_doctor_fails_on_old_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
