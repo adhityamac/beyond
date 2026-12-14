@@ -6,20 +6,33 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import Any
 
+from beyond.safety.audit import AuditLogger, REDACTED_VALUE, sanitize_args, scrub_secrets
 from beyond.safety.confirm import (
     CONFIRM_PREFIX,
     is_yes_confirmation,
     require_confirmation,
     strip_llm_confirm,
 )
+from beyond.safety.sandbox import DEFAULT_DENIED_GLOBS, SandboxViolation, validate_path
+from beyond.safety.undo import atomic_write_text, backup_file, trash_file
 
 __all__ = [
     "ActionTier",
+    "AuditLogger",
     "CONFIRM_PREFIX",
+    "DEFAULT_DENIED_GLOBS",
+    "REDACTED_VALUE",
+    "SandboxViolation",
+    "atomic_write_text",
+    "backup_file",
     "classify_tool_tier",
     "is_yes_confirmation",
     "require_confirmation",
+    "sanitize_args",
+    "scrub_secrets",
     "strip_llm_confirm",
+    "trash_file",
+    "validate_path",
 ]
 
 _ALWAYS_CONFIRM_TOOLS = frozenset({"delete_file", "close_window"})

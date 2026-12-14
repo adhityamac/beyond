@@ -7,18 +7,17 @@ import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from beyond.safety import require_confirmation
-from beyond.safety.sandbox import SandboxViolation, validate_path
-from beyond.safety.undo import atomic_write_text, trash_file
+from beyond.safety import (
+    SandboxViolation,
+    atomic_write_text,
+    require_confirmation,
+    trash_file,
+    validate_path,
+)
 from beyond.tools.meta import tool
 
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9_-]+")
 _SLUG_DASH_RE = re.compile(r"-{2,}")
-
-
-def _is_within_allowed_dirs(target: Path, allowed_dirs: Sequence[Path]) -> bool:
-    """Return True if resolved ``target`` sits inside any directory in ``allowed_dirs``."""
-    return any(target.is_relative_to(root) for root in allowed_dirs)
 
 
 def _resolve_sandboxed_path(
@@ -59,6 +58,7 @@ def _sanitize_note_slug(title: str) -> str:
 def make_file_extra_tools(
     allowed_dirs: Sequence[Path],
     notes_dir: Path | None = None,
+    backup_dir: Path | None = None,
 ) -> tuple[
     Callable[[str], str],
     Callable[[str, str, bool, bool], str],
@@ -131,9 +131,10 @@ def make_file_extra_tools(
 
         target_dst = dst
         if dst.exists() and dst.is_dir() and src.is_file():
-            target_dst = (dst / src.name).resolve()
-            if not _is_within_allowed_dirs(target_dst, resolved_dirs):
-                return f"Access denied: '{destination}' is outside allowed directories."
+            try:
+                target_dst = validate_path(dst / src.name, resolved_dirs)
+            except (SandboxViolation, OSError) as exc:
+                return f"Access denied: {exc}"
 
         if src == target_dst:
             return f"Source and destination are the same: {src}."
@@ -186,29 +187,45 @@ def make_file_extra_tools(
             except (SandboxViolation, OSError) as exc:
                 return f"Access denied: {exc}"
         else:
-            base_notes_dir = (resolved_dirs[0] / "BeyondNotes").resolve()
-            if not _is_within_allowed_dirs(base_notes_dir, resolved_dirs):
-                return "Access denied: notes directory is outside allowed directories."
+            try:
+                base_notes_dir = validate_path(
+                    resolved_dirs[0] / "BeyondNotes", resolved_dirs
+                )
+            except (SandboxViolation, OSError) as exc:
+                return f"Access denied: {exc}"
 
         slug = _sanitize_note_slug(title)
         if not slug:
             return "Please provide a valid note title."
 
         try:
-            note_path = validate_path(base_notes_dir / f"{slug}.md", resolved_dirs)
+            note_path = validate_path(base_notes_dir / f"{slug}.md", [base_notes_dir])
         except (SandboxViolation, OSError) as exc:
             return f"Access denied: {exc}"
 
-        if not note_path.is_relative_to(base_notes_dir):
-            return "Access denied: note path escapes allowed directories."
+        effective_backup_dir = (
+            Path(backup_dir).expanduser().resolve()
+            if backup_dir is not None
+            else (resolved_dirs[0] / "backups")
+        )
 
         try:
             if append and note_path.exists():
                 existing = note_path.read_text(encoding="utf-8")
                 separator = "" if (not existing or existing.endswith("\n") or not content) else "\n"
-                atomic_write_text(note_path, existing + separator + content, encoding="utf-8")
+                atomic_write_text(
+                    note_path,
+                    existing + separator + content,
+                    backup_dir=effective_backup_dir,
+                    encoding="utf-8",
+                )
                 return f"Appended to note {note_path}."
-            atomic_write_text(note_path, content, encoding="utf-8")
+            atomic_write_text(
+                note_path,
+                content,
+                backup_dir=effective_backup_dir,
+                encoding="utf-8",
+            )
         except OSError as exc:
             return f"Could not write note '{note_path}': {exc}"
 
@@ -240,11 +257,8 @@ def make_file_extra_tools(
             if target.is_symlink() and not target.exists():
                 target.unlink()
             else:
-                try:
-                    trash_file(target)
-                except (OSError, RuntimeError):
-                    target.unlink()
-        except OSError as exc:
+                trash_file(target)
+        except (OSError, RuntimeError) as exc:
             return f"Could not delete '{target}': {exc}"
 
         return f"Deleted {target}."

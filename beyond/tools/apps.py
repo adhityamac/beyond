@@ -10,12 +10,8 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 from urllib.parse import quote_plus
 
+from beyond.safety import SandboxViolation, validate_path
 from beyond.tools.meta import tool
-
-
-def _is_within_allowed_dirs(target: Path, allowed_dirs: Sequence[Path]) -> bool:
-    """Return True if resolved ``target`` sits inside any directory in ``allowed_dirs``."""
-    return any(target.is_relative_to(root) for root in allowed_dirs)
 
 
 def _strip_quotes(token: str) -> str:
@@ -125,8 +121,12 @@ def make_app_tools(
                 for entry_name in (*filenames, *dirnames):
                     if needle not in entry_name.lower():
                         continue
-                    candidate = (Path(current_root) / entry_name).resolve()
-                    if not _is_within_allowed_dirs(candidate, resolved_dirs):
+                    try:
+                        candidate = validate_path(
+                            Path(current_root) / entry_name,
+                            resolved_dirs,
+                        )
+                    except (SandboxViolation, OSError):
                         continue
                     matches.append(str(candidate))
                     if len(matches) >= limit:
@@ -150,15 +150,17 @@ def make_app_tools(
             return "Access denied: no allowed directories are configured."
 
         try:
-            resolved = Path(raw).expanduser().resolve()
+            resolved = validate_path(
+                Path(raw).expanduser(),
+                resolved_dirs,
+                must_exist=True,
+            )
+        except SandboxViolation as exc:
+            return f"Access denied: {exc}"
+        except FileNotFoundError:
+            return f"Path not found: {raw}"
         except OSError as exc:
             return f"Invalid path '{path}': {exc}"
-
-        if not _is_within_allowed_dirs(resolved, resolved_dirs):
-            return f"Access denied: '{path}' is outside allowed directories."
-
-        if not resolved.exists():
-            return f"Path not found: {resolved}"
 
         try:
             if hasattr(os, "startfile"):

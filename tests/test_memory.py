@@ -319,18 +319,18 @@ def test_closed_store_raises_runtime_error(tmp_path: Path) -> None:
 
 
 def test_wal_mode_and_user_version_migration(tmp_path: Path) -> None:
-    """MemoryStore enables WAL mode and sets PRAGMA user_version = 1 transactionally."""
+    """MemoryStore enables WAL mode and sets PRAGMA user_version = 2 transactionally."""
     db_path = tmp_path / "wal_mig.db"
     with MemoryStore(db_path=db_path, embed_fn=_topic_embed) as s:
         journal_mode = s._conn.execute("PRAGMA journal_mode;").fetchone()[0]
         user_version = s._conn.execute("PRAGMA user_version;").fetchone()[0]
         assert str(journal_mode).lower() == "wal"
-        assert int(user_version) == 1
+        assert int(user_version) == 2
         s.remember("User likes SQLite WAL mode")
 
-    # Re-opening preserves user_version == 1 and existing data.
+    # Re-opening preserves user_version == 2 and existing data.
     with MemoryStore(db_path=db_path, embed_fn=_topic_embed) as s2:
-        assert int(s2._conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(s2._conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
         assert len(s2.list_all()) == 1
 
 

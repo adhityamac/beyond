@@ -11,6 +11,11 @@ from typing import Any
 
 import ollama
 
+from beyond.core.events import (
+    ConfirmationRequested,
+    ConfirmationResolved,
+    TurnToken,
+)
 from beyond.router import select_tools
 from beyond.safety import (
     ActionTier,
@@ -169,6 +174,7 @@ class BeyondBrain:
         chat_fn: Callable[..., Any] | None = None,
         on_state: Callable[[str], None] | None = None,
         max_tool_rounds: int | None = None,
+        on_event: Callable[[Any], None] | None = None,
     ) -> None:
         self.config = config
         self.memory = memory
@@ -178,6 +184,7 @@ class BeyondBrain:
         self.think_off = think_off
         self.chat_fn = chat_fn or ollama.chat
         self.on_state = on_state
+        self.on_event = on_event
         resolved_rounds = (
             getattr(config, "max_tool_rounds", MAX_TOOL_ROUNDS)
             if max_tool_rounds is None
@@ -192,6 +199,41 @@ class BeyondBrain:
             return
         try:
             self.on_state(state)
+        except Exception:
+            pass
+
+    def _audit(
+        self,
+        *,
+        tool: str,
+        args: dict[str, Any] | None,
+        tier: str,
+        decision: str,
+        reason: str = "",
+        result_summary: str = "",
+    ) -> None:
+        """Record a tool attempt to MemoryStore.audit if supported."""
+        log_fn = getattr(self.memory, "log_audit", None)
+        if not callable(log_fn):
+            return
+        try:
+            log_fn(
+                tool=tool,
+                args=args,
+                tier=tier,
+                decision=decision,
+                reason=reason,
+                result_summary=result_summary,
+            )
+        except Exception:
+            pass
+
+    def _emit_event(self, event: Any) -> None:
+        """Emit a structured event to the optional event callback safely."""
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(event)
         except Exception:
             pass
 
@@ -255,14 +297,26 @@ class BeyondBrain:
         """Stream the model's reply into the speaker, running tools as requested."""
         gen_id = self.speaker.current_generation()
         history.append({"role": "user", "content": user_text})
+        self._emit_event(TurnToken(text=user_text, role="user", done=True))
 
         if self._pending_confirmation is not None:
             pending_name, pending_args, requested_at = self._pending_confirmation
             self._pending_confirmation = None
             timeout_s = float(getattr(self.config, "confirm_timeout_s", 20.0))
+            tier_val = classify_tool_tier(pending_name, pending_args).value
+            approved = False
             if time.monotonic() - requested_at > timeout_s:
                 reply = "Confirmation timed out. Action cancelled."
+                self._audit(
+                    tool=pending_name,
+                    args=pending_args,
+                    tier=tier_val,
+                    decision="timeout",
+                    reason="confirmation timed out",
+                    result_summary=reply,
+                )
             elif is_yes_confirmation(user_text):
+                approved = True
                 fn = self.tools.get(pending_name)
                 try:
                     result = (
@@ -270,12 +324,38 @@ class BeyondBrain:
                         if fn
                         else f"Unknown tool {pending_name}."
                     )
+                    res_str = str(result)
+                    decision = "denied" if "access denied" in res_str.lower() else "confirmed"
+                    reason = (
+                        "sandbox or policy denial" if decision == "denied" else "user confirmed"
+                    )
                 except Exception as exc:
                     result = f"Tool error: {exc}"
+                    res_str = str(result)
+                    decision = "error"
+                    reason = str(exc)
                 print(f"  [tool:confirmed] {pending_name}({pending_args}) -> {result}")
-                reply = str(result)
+                reply = res_str
+                self._audit(
+                    tool=pending_name,
+                    args=pending_args,
+                    tier=tier_val,
+                    decision=decision,
+                    reason=reason,
+                    result_summary=reply,
+                )
             else:
                 reply = "Cancelled."
+                self._audit(
+                    tool=pending_name,
+                    args=pending_args,
+                    tier=tier_val,
+                    decision="cancelled",
+                    reason="user declined confirmation",
+                    result_summary=reply,
+                )
+            self._emit_event(ConfirmationResolved(tool_name=pending_name, approved=approved))
+            self._emit_event(TurnToken(text=reply, role="assistant", done=True))
             self._emit_state("speaking")
             self.speaker.say(reply)
             self._emit_state("idle")
@@ -302,6 +382,7 @@ class BeyondBrain:
                 set_state("thinking")
                 buf = ""
                 done_upto = 0
+                streamed_upto = 0
                 calls: list[Any] = []
 
                 for chunk in self._llm_stream(messages, selected_tools=routed_tools):
@@ -311,6 +392,11 @@ class BeyondBrain:
                     if content:
                         buf += content
                         vis = visible_text(buf)
+                        if len(vis) > streamed_upto:
+                            self._emit_event(
+                                TurnToken(text=vis[streamed_upto:], role="assistant", done=False)
+                            )
+                            streamed_upto = len(vis)
                         sents, rest = pop_sentences(vis[done_upto:])
                         for sentence in sents:
                             if self.speaker.is_interrupted(gen_id):
@@ -347,18 +433,52 @@ class BeyondBrain:
                     if self.speaker.is_interrupted(gen_id):
                         break
                     clean_args = strip_llm_confirm(args)
-                    if classify_tool_tier(name, clean_args) == ActionTier.CONFIRM_REQUIRED:
+                    tier = classify_tool_tier(name, clean_args)
+                    if tier == ActionTier.CONFIRM_REQUIRED:
                         self._pending_confirmation = (name, clean_args, time.monotonic())
+                        timeout_s = float(getattr(self.config, "confirm_timeout_s", 20.0))
+                        self._emit_event(
+                            ConfirmationRequested(
+                                tool_name=name,
+                                args_summary=", ".join(f"{k}={v}" for k, v in clean_args.items()) or "(no args)",
+                                timeout_s=timeout_s,
+                            )
+                        )
                         result = (
                             f"CONFIRM_REQUIRED: Ask the user to confirm {name} "
                             f"with {clean_args}. Do not retry until the user says yes."
+                        )
+                        self._audit(
+                            tool=name,
+                            args=clean_args,
+                            tier=tier.value,
+                            decision="confirm_required",
+                            reason="awaiting user confirmation",
+                            result_summary=str(result),
                         )
                     else:
                         fn = self.tools.get(name)
                         try:
                             result = fn(**clean_args) if fn else f"Unknown tool {name}."
+                            res_str = str(result)
+                            if not fn:
+                                decision, reason = "denied", "unknown tool"
+                            elif "access denied" in res_str.lower():
+                                decision, reason = "denied", "sandbox or policy denial"
+                            else:
+                                decision, reason = "allowed", ""
                         except Exception as exc:  # a failing tool must not crash the assistant
                             result = f"Tool error: {exc}"
+                            res_str = str(result)
+                            decision, reason = "error", str(exc)
+                        self._audit(
+                            tool=name,
+                            args=clean_args,
+                            tier=tier.value,
+                            decision=decision,
+                            reason=reason,
+                            result_summary=res_str,
+                        )
                     print(f"  [tool] {name}({clean_args}) -> {result}")
                     messages.append(
                         {"role": "tool", "tool_name": name, "content": str(result)}
@@ -371,6 +491,7 @@ class BeyondBrain:
                 self.speaker.say("Sorry, could you say that again?")
 
             visible_reply = final_text.strip()
+            self._emit_event(TurnToken(text="", role="assistant", done=True))
             history.append({"role": "assistant", "content": visible_reply or "(no reply)"})
             return visible_reply
         finally:

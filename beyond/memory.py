@@ -7,7 +7,7 @@ import logging
 import re
 import sqlite3
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,6 +16,7 @@ import httpx
 import numpy as np
 import ollama
 
+from beyond.safety.audit import sanitize_args, scrub_secrets
 from beyond.tools.meta import tool
 
 _DEFAULT_OLLAMA_EMBED = ollama.embed
@@ -119,6 +120,30 @@ class MemoryStore:
                     """
                 )
                 self._conn.execute("PRAGMA user_version = 1;")
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            version = 1
+
+        if version < 2:
+            try:
+                self._conn.execute("BEGIN;")
+                self._conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS audit (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        ts TEXT NOT NULL,
+                        tool TEXT NOT NULL,
+                        args_json TEXT NOT NULL,
+                        tier TEXT NOT NULL,
+                        decision TEXT NOT NULL,
+                        reason TEXT NOT NULL DEFAULT '',
+                        result_summary TEXT NOT NULL DEFAULT ''
+                    )
+                    """
+                )
+                self._conn.execute("PRAGMA user_version = 2;")
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -493,6 +518,60 @@ class MemoryStore:
             old_backup.unlink(missing_ok=True)
 
         return backup_path
+
+    def log_audit(
+        self,
+        *,
+        tool: str,
+        args: Mapping[str, Any] | None = None,
+        tier: str,
+        decision: str,
+        reason: str = "",
+        result_summary: str = "",
+    ) -> int:
+        """Record a tool execution or decision in the ``audit`` table with secrets scrubbed."""
+        ts = _utc_now()
+        args_json = sanitize_args(args)
+        clean_reason = scrub_secrets(str(reason or ""))[:500]
+        clean_summary = scrub_secrets(str(result_summary or ""))[:500]
+
+        with self._lock:
+            self._ensure_open()
+            cursor = self._conn.execute(
+                """
+                INSERT INTO audit (
+                    ts, tool, args_json, tier, decision, reason, result_summary
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    str(tool),
+                    args_json,
+                    str(tier),
+                    str(decision),
+                    clean_reason,
+                    clean_summary,
+                ),
+            )
+            self._conn.commit()
+            return int(cursor.lastrowid)
+
+    def recent_audit(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return up to ``limit`` most recent rows from ``audit``, newest first."""
+        if limit <= 0:
+            return []
+        with self._lock:
+            self._ensure_open()
+            rows = self._conn.execute(
+                """
+                SELECT id, ts, tool, args_json, tier, decision, reason, result_summary
+                FROM audit
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+            return [dict(row) for row in rows]
 
     def close(self) -> None:
         """Checkpoint WAL and close the underlying SQLite database connection."""
