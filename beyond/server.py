@@ -39,17 +39,32 @@ button{background:#0284c7;border:none;cursor:pointer}
   <div class="card"><h3>Recent Traces</h3><pre id="traces">Loading...</pre></div>
   <div class="card"><h3>Memories</h3><pre id="memories">Loading...</pre></div>
 </div>
+<div class="card" style="margin-top:16px">
+  <h3>Feedback &amp; Learned Hints</h3>
+  <input id="fb-note" placeholder="Feedback note..." style="width:60%">
+  <button onclick="sendFeedback(5)">+1 Good</button>
+  <button onclick="sendFeedback(-1)">-1 Fix</button>
+  <pre id="feedback">Loading...</pre>
+</div>
 <script>
 async function refresh(){
   const t=await (await fetch('/api/traces')).json();
   document.getElementById('traces').textContent=JSON.stringify(t,null,2);
   const m=await (await fetch('/api/memories')).json();
   document.getElementById('memories').textContent=JSON.stringify(m,null,2);
+  const f=await (await fetch('/api/feedback')).json();
+  document.getElementById('feedback').textContent=JSON.stringify(f,null,2);
 }
 async function sendChat(){
   const text=document.getElementById('msg').value;
   const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
   document.getElementById('reply').textContent=JSON.stringify(await r.json(),null,2);
+  refresh();
+}
+async function sendFeedback(rating){
+  const note=document.getElementById('fb-note').value;
+  await fetch('/api/feedback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rating,note})});
+  document.getElementById('fb-note').value='';
   refresh();
 }
 refresh();

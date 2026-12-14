@@ -305,3 +305,46 @@ def test_learning_a2a_and_research_tools() -> None:
     assert "Recorded feedback #1" in fb
     assert store.learned_hints() == ["Prefer concise replies"]
     assert tools["delegate_agent"]("coder", "fix bug") == "remote:fix bug"
+
+
+def test_browser_axtree_http_fallback_and_server_feedback(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from beyond.learning import FeedbackStore
+    from beyond.server import BeyondLocalServer
+    from beyond.tools.browser_axtree import make_browser_axtree_tool
+
+    def _raise_import(_url: str) -> None:
+        raise ImportError("playwright missing")
+
+    class _FakeResp:
+        text = "<html><head><title>Demo</title></head><body><h1>Welcome</h1><a href='/docs'>Docs</a></body></html>"
+
+        def raise_for_status(self) -> None:
+            return None
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: _FakeResp())
+    axtree_tool = make_browser_axtree_tool(snapshot_fn=_raise_import)
+    out = axtree_tool("https://example.com")
+    assert "[UNTRUSTED_WEB_RESULTS]" in out
+    assert '[WebArea] "Demo"' in out
+    assert '[heading] "Welcome"' in out
+    assert '[link] "Docs"' in out
+
+    fb = FeedbackStore()
+    server = BeyondLocalServer(feedback_store=fb, port=0, api_token="")
+    port = server.start()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/feedback",
+            data=json.dumps({"rating": 5, "note": "Great speed"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            assert json.loads(r.read().decode("utf-8"))["feedback"]["rating"] == 5
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/feedback", timeout=5) as r:
+            summary = json.loads(r.read().decode("utf-8"))
+            assert summary["count"] == 1
+            assert summary["hints"] == ["Great speed"]
+    finally:
+        server.stop()
