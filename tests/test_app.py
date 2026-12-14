@@ -149,26 +149,6 @@ def test_parse_args_defaults_and_flags() -> None:
     assert parsed.remove_startup is True
 
 
-def test_main_list_devices_prints_and_exits_early(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(app_mod.sd, "query_devices", lambda: "0 Fake Mic (2 in, 0 out)")
-    called = False
-
-    def fail_load_config(*args: object, **kwargs: object) -> object:
-        nonlocal called
-        called = True
-        raise AssertionError("load_config should not be called for --list-devices")
-
-    monkeypatch.setattr(app_mod, "load_config", fail_load_config)
-
-    rc = app_mod.main(["--list-devices"])
-
-    assert rc == 0
-    assert called is False
-    assert "Fake Mic" in capsys.readouterr().out
-
-
 def test_main_text_mode_wires_subsystems_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -192,7 +172,7 @@ def test_main_text_mode_wires_subsystems_and_cleans_up(
             kb_init_kwargs.update(kwargs)
             events.append("kb:init")
 
-        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+        def save_session_summary(self, summary: str, turns_count: int = 0, *, embed: bool = True) -> int:
             saved_summaries.append((summary, turns_count))
             events.append("kb:save_session_summary")
             return 1
@@ -338,7 +318,7 @@ def test_main_voice_mode_and_timer_callback_cleanup_on_error(
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+        def save_session_summary(self, summary: str, turns_count: int = 0, *, embed: bool = True) -> int:
             kb_saved.append(summary)
             return 1
 
@@ -455,7 +435,7 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+        def save_session_summary(self, summary: str, turns_count: int = 0, *, embed: bool = True) -> int:
             return 1
 
         def close(self) -> None:
@@ -597,7 +577,7 @@ def test_main_no_pill_flag_skips_status_pill(
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+        def save_session_summary(self, summary: str, turns_count: int = 0, *, embed: bool = True) -> int:
             return 1
 
         def close(self) -> None:
@@ -732,7 +712,7 @@ def test_main_loads_mcp_tools_and_closes_clients_in_finally(
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+        def save_session_summary(self, summary: str, turns_count: int = 0, *, embed: bool = True) -> int:
             return 1
 
         def close(self) -> None:
@@ -838,7 +818,7 @@ def test_main_passes_phase9_tts_and_vad_kwargs_with_compatibility(
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+        def save_session_summary(self, summary: str, turns_count: int = 0, *, embed: bool = True) -> int:
             return 1
 
         def close(self) -> None:
@@ -927,42 +907,6 @@ def test_main_passes_phase9_tts_and_vad_kwargs_with_compatibility(
     assert captured_speech_kw["vad_model_path"] == tmp_path / "silero_vad.onnx"
     assert captured_speech_kw["vad_threshold"] == pytest.approx(0.72)
 
-    # Also verify _compatible_kwargs strips unknown args when mocked with strict signatures.
-    class StrictSpeaker(FakeSpeaker):
-        def __init__(self, voice: str, tts_rate: str, name: str) -> None:
-            super().__init__(voice=voice, tts_rate=tts_rate, name=name)
-
-    class StrictSpeechInput(FakeSpeechInput):
-        def __init__(
-            self,
-            stt_size: str,
-            wake_word: str,
-            wake_enabled: bool,
-            hotkey: str,
-            sample_rate: int,
-            speech_rms: float | None,
-            on_state: object,
-        ) -> None:
-            super().__init__(
-                stt_size=stt_size,
-                wake_word=wake_word,
-                wake_enabled=wake_enabled,
-                hotkey=hotkey,
-                sample_rate=sample_rate,
-                speech_rms=speech_rms,
-                on_state=on_state,
-            )
-
-    captured_speaker_kw.clear()
-    captured_speech_kw.clear()
-    monkeypatch.setattr(app_mod, "Speaker", StrictSpeaker)
-    monkeypatch.setattr(app_mod, "SpeechInput", StrictSpeechInput)
-
-    rc2 = app_mod.main([])
-    assert rc2 == 0
-    assert "tts_engine" not in captured_speaker_kw
-    assert "vad_model_path" not in captured_speech_kw
-
 
 def test_config_tray_enabled_default_and_env_override(tmp_path: Path) -> None:
     from beyond.config import BeyondConfig, load_config
@@ -972,51 +916,6 @@ def test_config_tray_enabled_default_and_env_override(tmp_path: Path) -> None:
     assert cfg_default.tray_enabled is True
     cfg_off = load_config(base_dir=tmp_path, env={"BEYOND_TRAY_ENABLED": "false"})
     assert cfg_off.tray_enabled is False
-
-
-def test_main_doctor_prints_report_and_returns_status(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    cfg = _fake_config(tmp_path)
-    monkeypatch.setattr(app_mod, "load_config", lambda config_path=None: cfg)
-    monkeypatch.setattr(
-        app_mod,
-        "pick_model",
-        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("pick_model should not run")),
-    )
-
-    monkeypatch.setattr(app_mod, "run_doctor", lambda c: (True, "[PASS] All good"))
-    assert app_mod.main(["--doctor"]) == 0
-    assert "[PASS] All good" in capsys.readouterr().out
-
-    monkeypatch.setattr(app_mod, "run_doctor", lambda c: (False, "[FAIL] Broken"))
-    assert app_mod.main(["--doctor"]) == 1
-    assert "[FAIL] Broken" in capsys.readouterr().out
-
-
-def test_main_install_and_remove_startup_exit_early(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    monkeypatch.setattr(
-        app_mod,
-        "load_config",
-        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("load_config should not run")),
-    )
-    installed_calls: list[tuple[Path, Path]] = []
-
-    def fake_install(py_exe: Path, script_path: Path) -> Path:
-        installed_calls.append((py_exe, script_path))
-        return tmp_path / "Beyond.bat"
-
-    monkeypatch.setattr(app_mod, "install_startup", fake_install)
-    monkeypatch.setattr(app_mod, "remove_startup", lambda: "Removed Beyond.bat")
-
-    assert app_mod.main(["--install-startup"]) == 0
-    assert len(installed_calls) == 1
-    assert "Beyond.bat" in capsys.readouterr().out
-
-    assert app_mod.main(["--remove-startup"]) == 0
-    assert "Removed Beyond.bat" in capsys.readouterr().out
 
 
 def test_main_wires_logging_and_tray_callbacks_and_respects_no_tray(
@@ -1038,7 +937,7 @@ def test_main_wires_logging_and_tray_callbacks_and_respects_no_tray(
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+        def save_session_summary(self, summary: str, turns_count: int = 0, *, embed: bool = True) -> int:
             return 1
 
         def close(self) -> None:
@@ -1137,12 +1036,14 @@ def test_main_wires_logging_and_tray_callbacks_and_respects_no_tray(
             on_toggle_pill=None,
             on_toggle_dnd=None,
             on_toggle_wake=None,
+            on_stop=None,
             on_quit=None,
         ) -> None:
             self.enabled = enabled
             self.on_toggle_pill = on_toggle_pill
             self.on_toggle_dnd = on_toggle_dnd
             self.on_toggle_wake = on_toggle_wake
+            self.on_stop = on_stop
             self.on_quit = on_quit
             self.started = False
             self.stopped = False
@@ -1321,3 +1222,116 @@ def test_ctrl_c_shutdown_saves_session_without_blocking_on_embed(
         sessions = check_kb.recall_sessions("", limit=5)
         assert len(sessions) == 1
         assert "hello before ctrl-c" in sessions[0]["summary"]
+
+
+def test_build_runtime_and_run_session_split(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """build_runtime returns AppRuntime and run_session executes and cleans up."""
+    cfg = _fake_config(tmp_path)
+    events: list[str] = []
+
+    class FakeMemory:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def close(self) -> None:
+            events.append("memory:close")
+
+    class FakeKB:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def save_session_summary(self, summary: str, turns_count: int = 0, *, embed: bool = True) -> int:
+            events.append(f"kb:save:{embed}")
+            return 1
+
+        def close(self) -> None:
+            events.append("kb:close")
+
+    class FakeSpeaker:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def say(self, text: str) -> int:
+            return 0
+
+        def wait_idle(self) -> bool:
+            return True
+
+        def interrupt(self) -> None:
+            pass
+
+        def close(self) -> None:
+            events.append("speaker:close")
+
+    class FakeTimerManager:
+        def __init__(self, on_fire=None) -> None:
+            pass
+
+        def list_timers(self) -> list[dict[str, object]]:
+            return []
+
+        def shutdown(self) -> None:
+            events.append("timers:shutdown")
+
+    class FakeProactiveEngine:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            events.append("proactive:start")
+
+        def stop(self) -> None:
+            events.append("proactive:stop")
+
+    class FakeBrain:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def think(self, history: list[dict[str, object]], text: str) -> str:
+            history.append({"role": "user", "content": text})
+            return "ok"
+
+    monkeypatch.setattr(app_mod, "setup_logging", lambda log_dir: None)
+    monkeypatch.setattr(app_mod, "pick_model", lambda m, explicit=False: m)
+    monkeypatch.setattr(app_mod, "detect_capabilities", lambda m: (True, True))
+    monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
+    monkeypatch.setattr(app_mod, "MemoryStore", FakeMemory)
+    monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
+    monkeypatch.setattr(app_mod, "KnowledgeBase", FakeKB)
+    monkeypatch.setattr(app_mod, "make_knowledge_tools", lambda kb, dirs: ())
+    monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
+    monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
+    monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
+    monkeypatch.setattr(app_mod, "StatusPill", None)
+    monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
+    monkeypatch.setattr(app_mod, "AgentSession", FakeBrain)
+    monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
+
+    args = app_mod.parse_args(["--text", "--no-wake", "--no-tray"])
+    runtime = app_mod.build_runtime(cfg, args)
+    assert isinstance(runtime, app_mod.AppRuntime)
+    assert events == []
+
+    prompts = iter(["ping"])
+
+    def fake_input(_prompt: str = "") -> str:
+        try:
+            return next(prompts)
+        except StopIteration as exc:
+            raise EOFError from exc
+
+    monkeypatch.setattr(builtins, "input", fake_input)
+    rc = app_mod.run_session(runtime, args)
+    assert rc == 0
+    assert events == [
+        "proactive:start",
+        "proactive:stop",
+        "timers:shutdown",
+        "speaker:close",
+        "memory:close",
+        "kb:save:False",
+        "kb:close",
+    ]

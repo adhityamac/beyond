@@ -1,32 +1,30 @@
-"""Application entrypoint, CLI parsing, and main interaction loop for Beyond."""
+"""Application composition root and main interaction loop for Beyond."""
 
 from __future__ import annotations
 
+import argparse
 import queue
 import sys
 import threading
-from pathlib import Path
 from typing import Any
 
 import keyboard
 import ollama
-import sounddevice as sd
 
 from beyond.adapters.llm_ollama import OllamaLLMAdapter
 from beyond.agent.session import AgentSession
 from beyond.app_helpers import (
+    AppRuntime,
     build_state_dispatcher,
-    compatible_kwargs,
-    parse_args,
+    cleanup_resources,
+    cleanup_runtime,
     start_pill_or_hud,
     start_tray,
-    summarize_history,
 )
-from beyond.autostart import install_startup, remove_startup
 from beyond.brain import detect_capabilities, pick_model
+from beyond.cli import parse_args
 from beyond.config import load_config
 from beyond.core.events import EventBus
-from beyond.doctor import run_doctor
 from beyond.knowledge import KnowledgeBase
 from beyond.logging_setup import setup_logging
 from beyond.memory import MemoryStore, make_memory_tools
@@ -55,33 +53,11 @@ except ImportError:
     attach_hud_events = None  # type: ignore[assignment]
     run_hud_loop = None  # type: ignore[assignment]
 
-__all__ = ["main", "parse_args"]
+__all__ = ["AppRuntime", "build_runtime", "main", "parse_args", "run_session"]
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Initialize subsystems, run the conversation loop, and clean up on exit."""
-    reconfigure = getattr(sys.stdout, "reconfigure", None)
-    if callable(reconfigure):
-        reconfigure(encoding="utf-8", errors="replace")
-
-    args = parse_args(argv)
-    if args.list_devices:
-        print(sd.query_devices())
-        return 0
-    if args.install_startup:
-        script_path = Path(sys.argv[0]).resolve() if sys.argv and sys.argv[0] else Path(__file__).resolve()
-        print(f"Installed startup launcher: {install_startup(Path(sys.executable), script_path)}")
-        return 0
-    if args.remove_startup:
-        print(remove_startup())
-        return 0
-
-    config = load_config(config_path=args.config)
-    if args.doctor:
-        ok, report = run_doctor(config, quick=True) if args.quick else run_doctor(config)
-        print(report)
-        return 0 if ok else 1
-
+def build_runtime(config: Any, args: argparse.Namespace) -> AppRuntime:
+    """Instantiate and wire all Beyond subsystems for a session."""
     logger = setup_logging(config.base_dir / "logs")
     if args.no_wake:
         config.wake_enabled = False
@@ -109,7 +85,6 @@ def main(argv: list[str] | None = None) -> int:
     tray: Any = None
     proactive_engine: Any = None
     mcp_clients: list[Any] = []
-    history: list[dict[str, Any]] = []
     stop_requested = threading.Event()
     turn_queue: queue.Queue[tuple[str, str]] = queue.Queue()
 
@@ -122,17 +97,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         kb = KnowledgeBase(db_path=config.knowledge_db_path, embed_model=config.embed_model)
         speaker = Speaker(
-            **compatible_kwargs(
-                Speaker,
-                {
-                    "voice": config.voice,
-                    "tts_rate": config.tts_rate,
-                    "name": config.name,
-                    "tts_engine": getattr(config, "tts_engine", "auto"),
-                    "local_tts_model": getattr(config, "local_tts_model", None),
-                    "local_tts_voices": getattr(config, "local_tts_voices", None),
-                },
-            )
+            voice=config.voice,
+            tts_rate=config.tts_rate,
+            name=config.name,
+            tts_engine=getattr(config, "tts_engine", "auto"),
+            local_tts_model=getattr(config, "local_tts_model", None),
+            local_tts_voices=getattr(config, "local_tts_voices", None),
         )
         pill, using_qt_hud = start_pill_or_hud(
             config=config,
@@ -151,56 +121,41 @@ def main(argv: list[str] | None = None) -> int:
 
         timer_manager = TimerManager(on_fire=lambda label: speaker.say(f"Timer done: {label}."))
         proactive_engine = ProactiveEngine(
-            **compatible_kwargs(
-                ProactiveEngine,
-                {
-                    "on_alert": speaker.say,
-                    "on_state": on_state,
-                    "timers_fn": timer_manager.list_timers,
-                    "low_battery_threshold": getattr(config, "low_battery_threshold", 20),
-                    "high_ram_threshold": getattr(config, "high_ram_threshold", 90),
-                    "briefing_times": getattr(config, "briefing_times", ()),
-                },
-            )
+            on_alert=speaker.say,
+            on_state=on_state,
+            timers_fn=timer_manager.list_timers,
+            low_battery_threshold=getattr(config, "low_battery_threshold", 20),
+            high_ram_threshold=getattr(config, "high_ram_threshold", 90),
+            briefing_times=getattr(config, "briefing_times", ()),
         )
         memory_tools = make_memory_tools(memory)
         mcp_tools: dict[str, Any] = {}
         if mcp_servers := getattr(config, "mcp_servers", None):
             mcp_clients, mcp_tools = load_mcp_tools(mcp_servers)
         tools = build_tool_registry(
-            **compatible_kwargs(
-                build_tool_registry,
-                {
-                    "apps": config.apps,
-                    "allowed_dirs": config.allowed_search_dirs,
-                    "timer_manager": timer_manager,
-                    "memory_tools": memory_tools,
-                    "routines": getattr(config, "routines", {}),
-                    "say_fn": speaker.say,
-                    "vision_model": config.model,
-                    "proactive_tools": make_proactive_tools(proactive_engine),
-                    "knowledge_tools": make_knowledge_tools(kb, config.knowledge_dirs),
-                    "extra_tools": mcp_tools,
-                },
-            )
+            apps=config.apps,
+            allowed_dirs=config.allowed_search_dirs,
+            timer_manager=timer_manager,
+            memory_tools=memory_tools,
+            routines=getattr(config, "routines", {}),
+            say_fn=speaker.say,
+            vision_model=config.model,
+            proactive_tools=make_proactive_tools(proactive_engine),
+            knowledge_tools=make_knowledge_tools(kb, config.knowledge_dirs),
+            extra_tools=mcp_tools,
         )
         llm = OllamaLLMAdapter(model=model, num_ctx=8192, keep_alive=config.keep_alive)
         brain = AgentSession(
-            **compatible_kwargs(
-                AgentSession,
-                {
-                    "llm": llm,
-                    "config": config,
-                    "memory": memory,
-                    "speaker": speaker,
-                    "tools": tools,
-                    "tools_enabled": tools_enabled,
-                    "think_off": think_off,
-                    "bus": event_bus,
-                    "on_state": on_state,
-                    "max_tool_rounds": getattr(config, "max_tool_rounds", 10),
-                },
-            )
+            llm=llm,
+            config=config,
+            memory=memory,
+            speaker=speaker,
+            tools=tools,
+            tools_enabled=tools_enabled,
+            think_off=think_off,
+            bus=event_bus,
+            on_state=on_state,
+            max_tool_rounds=getattr(config, "max_tool_rounds", 10),
         )
 
         keyboard.add_hotkey("esc", speaker.interrupt)
@@ -214,21 +169,16 @@ def main(argv: list[str] | None = None) -> int:
         if not args.text:
             print("Loading speech models (first run downloads them)...")
             speech_input = SpeechInput(
-                **compatible_kwargs(
-                    SpeechInput,
-                    {
-                        "stt_size": config.stt_size,
-                        "wake_word": config.wake_word,
-                        "wake_enabled": config.wake_enabled,
-                        "hotkey": config.hotkey,
-                        "sample_rate": config.sample_rate,
-                        "speech_rms": config.speech_rms,
-                        "vad_model_path": getattr(config, "vad_model_path", None),
-                        "vad_threshold": getattr(config, "vad_threshold", 0.5),
-                        "on_state": on_state,
-                        "on_level": getattr(pill, "push_level", None),
-                    },
-                )
+                stt_size=config.stt_size,
+                wake_word=config.wake_word,
+                wake_enabled=config.wake_enabled,
+                hotkey=config.hotkey,
+                sample_rate=config.sample_rate,
+                speech_rms=config.speech_rms,
+                vad_model_path=getattr(config, "vad_model_path", None),
+                vad_threshold=getattr(config, "vad_threshold", 0.5),
+                on_state=on_state,
+                on_level=getattr(pill, "push_level", None),
             )
             speech_input.load_models()
 
@@ -251,49 +201,81 @@ def main(argv: list[str] | None = None) -> int:
                 stop_requested=stop_requested,
             )
 
-        if getattr(config, "knowledge_dirs", None) and hasattr(kb, "start_background_index"):
-            kb.start_background_index(config.knowledge_dirs)
-        proactive_engine.start()
+        return AppRuntime(
+            config=config,
+            logger=logger,
+            memory=memory,
+            kb=kb,
+            speaker=speaker,
+            pill=pill,
+            using_qt_hud=using_qt_hud,
+            event_bus=event_bus,
+            timer_manager=timer_manager,
+            proactive_engine=proactive_engine,
+            mcp_clients=mcp_clients,
+            brain=brain,
+            speech_input=speech_input,
+            tray=tray,
+            stop_requested=stop_requested,
+            turn_queue=turn_queue,
+        )
+    except Exception:
+        cleanup_resources(
+            mcp_clients=mcp_clients,
+            tray=tray,
+            proactive_engine=proactive_engine,
+            pill=pill,
+            timer_manager=timer_manager,
+            speaker=speaker,
+            memory=memory,
+            kb=kb,
+        )
+        raise
+
+
+def run_session(runtime: AppRuntime, args: argparse.Namespace) -> int:
+    """Run the interactive conversation loop and clean up all subsystems on exit."""
+    history: list[dict[str, Any]] = []
+    try:
+        if getattr(runtime.config, "knowledge_dirs", None) and hasattr(runtime.kb, "start_background_index"):
+            runtime.kb.start_background_index(runtime.config.knowledge_dirs)
+        runtime.proactive_engine.start()
         try:
-            if using_qt_hud and run_hud_loop is not None:
+            if runtime.using_qt_hud and run_hud_loop is not None:
                 run_hud_loop(
-                    hud=pill,
-                    turn_queue=turn_queue,
-                    stop_requested=stop_requested,
-                    speech_input=speech_input,
-                    brain=brain,
-                    speaker=speaker,
+                    hud=runtime.pill,
+                    turn_queue=runtime.turn_queue,
+                    stop_requested=runtime.stop_requested,
+                    speech_input=runtime.speech_input,
+                    brain=runtime.brain,
+                    speaker=runtime.speaker,
                     history=history,
                 )
             else:
-                while not stop_requested.is_set():
-                    text = input("You: ").strip() if args.text else speech_input.listen_text().strip()
+                while not runtime.stop_requested.is_set():
+                    text = input("You: ").strip() if args.text else runtime.speech_input.listen_text().strip()
                     if text and not args.text:
                         print(f"You: {text}")
-                    if stop_requested.is_set():
+                    if runtime.stop_requested.is_set():
                         break
                     if not text:
                         continue
-                    brain.think(history, text)
-                    speaker.wait_idle()
+                    runtime.brain.think(history, text)
+                    runtime.speaker.wait_idle()
         except (KeyboardInterrupt, EOFError):
             print("\nBye.")
     finally:
-        for client in mcp_clients:
-            try:
-                client.close()
-            except Exception:
-                pass
-        for obj, method in ((tray, "stop"), (proactive_engine, "stop"), (pill, "close"), (timer_manager, "shutdown"), (speaker, "close"), (memory, "close")):
-            if obj is not None:
-                getattr(obj, method)()
-        if kb is not None:
-            try:
-                if history and (summary := summarize_history(history)):
-                    turns_count = sum(1 for m in history if m.get("role") == "user")
-                    kb.save_session_summary(**compatible_kwargs(kb.save_session_summary, {"summary": summary, "turns_count": turns_count, "embed": False}))
-            except Exception:
-                pass
-            finally:
-                kb.close()
+        cleanup_runtime(runtime, history=history)
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Initialize subsystems, run the conversation loop, and clean up on exit."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(encoding="utf-8", errors="replace")
+
+    args = parse_args(argv)
+    config = load_config(config_path=args.config)
+    runtime = build_runtime(config, args)
+    return run_session(runtime, args)

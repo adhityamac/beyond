@@ -1,29 +1,37 @@
-"""CLI parsing and UI/lifecycle helpers for :mod:`beyond.app`."""
+"""UI and lifecycle helpers for :mod:`beyond.app`."""
 
 from __future__ import annotations
 
 import argparse
-import inspect
 import queue
 import threading
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any
 
 from beyond.core.events import EventBus, StateChanged
 from beyond.core.state import InvalidStateTransition, VoiceState, VoiceStateMachine
 
 
-def compatible_kwargs(target: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Filter keyword arguments to those accepted by ``target`` unless it takes ``**kwargs``."""
-    try:
-        sig = inspect.signature(target)
-    except (TypeError, ValueError):
-        return kwargs
-    params = sig.parameters.values()
-    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
-        return kwargs
-    accepted = {p.name for p in params}
-    return {k: v for k, v in kwargs.items() if k in accepted}
+@dataclass
+class AppRuntime:
+    """Assembled runtime subsystems for an interactive Beyond session."""
+
+    config: Any
+    logger: Any
+    memory: Any
+    kb: Any
+    speaker: Any
+    pill: Any
+    using_qt_hud: bool
+    event_bus: EventBus
+    timer_manager: Any
+    proactive_engine: Any
+    mcp_clients: list[Any]
+    brain: Any
+    speech_input: Any
+    tray: Any
+    stop_requested: threading.Event
+    turn_queue: queue.Queue[tuple[str, str]]
 
 
 def build_state_dispatcher(bus: EventBus, pill: Any, logger: Any) -> Any:
@@ -74,25 +82,6 @@ def summarize_history(history: list[dict[str, Any]], max_chars: int = 1000) -> s
     return joined
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse command-line options for the Beyond assistant."""
-    parser = argparse.ArgumentParser(
-        prog="beyond",
-        description="Beyond — local English voice assistant for Windows.",
-    )
-    parser.add_argument("--text", action="store_true", help="Run in text mode (type instead of speaking).")
-    parser.add_argument("--config", type=Path, default=None, help="Optional path to config.toml.")
-    parser.add_argument("--no-wake", action="store_true", help="Disable wake-word detection in voice mode.")
-    parser.add_argument("--no-pill", action="store_true", help="Disable the floating status pill overlay.")
-    parser.add_argument("--no-tray", action="store_true", help="Disable the system tray icon.")
-    parser.add_argument("--list-devices", action="store_true", help="Print available audio input/output devices and exit.")
-    parser.add_argument("--doctor", action="store_true", help="Run self-diagnostics and exit.")
-    parser.add_argument("--quick", action="store_true", help="Skip slow network/model checks during --doctor.")
-    parser.add_argument("--install-startup", action="store_true", help="Install Beyond into the Windows Startup folder and exit.")
-    parser.add_argument("--remove-startup", action="store_true", help="Remove Beyond from the Windows Startup folder and exit.")
-    return parser.parse_args(argv)
-
-
 def start_pill_or_hud(
     *,
     config: Any,
@@ -128,11 +117,12 @@ def start_pill_or_hud(
         pill.start()
         return pill, getattr(pill, "_widget", None) is not None
     if status_pill_cls is not None:
-        pill_kwargs = compatible_kwargs(
-            status_pill_cls,
-            {"on_interrupt": speaker.interrupt, "on_stop": speaker.interrupt, "enabled": True, "title": config.name},
+        pill = status_pill_cls(
+            on_interrupt=speaker.interrupt,
+            on_stop=speaker.interrupt,
+            enabled=True,
+            title=config.name,
         )
-        pill = status_pill_cls(**pill_kwargs)
         pill.start()
         return pill, False
     return None, False
@@ -176,17 +166,66 @@ def start_tray(
             speaker.interrupt()
 
     tray = tray_cls(
-        **compatible_kwargs(
-            tray_cls,
-            {
-                "enabled": True,
-                "on_toggle_pill": _toggle_pill,
-                "on_toggle_dnd": _toggle_dnd,
-                "on_toggle_wake": _toggle_wake,
-                "on_stop": speaker.interrupt,
-                "on_quit": _quit_from_tray,
-            },
-        )
+        enabled=True,
+        on_toggle_pill=_toggle_pill,
+        on_toggle_dnd=_toggle_dnd,
+        on_toggle_wake=_toggle_wake,
+        on_stop=speaker.interrupt,
+        on_quit=_quit_from_tray,
     )
     tray.start()
     return tray
+
+
+def cleanup_runtime(runtime: AppRuntime, history: list[dict[str, Any]] | None = None) -> None:
+    """Close an assembled ``AppRuntime`` in reverse dependency order."""
+    cleanup_resources(
+        mcp_clients=runtime.mcp_clients,
+        tray=runtime.tray,
+        proactive_engine=runtime.proactive_engine,
+        pill=runtime.pill,
+        timer_manager=runtime.timer_manager,
+        speaker=runtime.speaker,
+        memory=runtime.memory,
+        kb=runtime.kb,
+        history=history,
+    )
+
+
+def cleanup_resources(
+    *,
+    mcp_clients: list[Any],
+    tray: Any = None,
+    proactive_engine: Any = None,
+    pill: Any = None,
+    timer_manager: Any = None,
+    speaker: Any = None,
+    memory: Any = None,
+    kb: Any = None,
+    history: list[dict[str, Any]] | None = None,
+) -> None:
+    """Close runtime subsystems in reverse dependency order and save session summary."""
+    for client in mcp_clients:
+        try:
+            client.close()
+        except Exception:
+            pass
+    for obj, method in (
+        (tray, "stop"),
+        (proactive_engine, "stop"),
+        (pill, "close"),
+        (timer_manager, "shutdown"),
+        (speaker, "close"),
+        (memory, "close"),
+    ):
+        if obj is not None:
+            getattr(obj, method)()
+    if kb is not None:
+        try:
+            if history and (summary := summarize_history(history)):
+                turns_count = sum(1 for m in history if m.get("role") == "user")
+                kb.save_session_summary(summary=summary, turns_count=turns_count, embed=False)
+        except Exception:
+            pass
+        finally:
+            kb.close()

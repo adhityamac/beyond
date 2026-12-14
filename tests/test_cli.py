@@ -54,9 +54,7 @@ def test_parse_args_reexport() -> None:
     [
         [],
         ["--text"],
-        ["--doctor"],
         ["--no-wake", "--no-pill", "--no-tray"],
-        ["--list-devices"],
     ],
 )
 def test_default_passthrough(
@@ -85,15 +83,93 @@ def test_default_passthrough_none_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == [None]
 
 
-def test_doctor_subcommand(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`beyond doctor` delegates to beyond.app.main(['--doctor'])."""
-    calls: list[list[str] | None] = []
-    monkeypatch.setattr(app, "main", lambda a=None: calls.append(a) or 0)
+def test_doctor_subcommand_and_flag(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """`beyond doctor` and `beyond --doctor` invoke run_doctor directly without beyond.app."""
+    from beyond import doctor
 
-    rc = cli.main(["doctor"])
+    cfg = _make_fake_config(tmp_path)
+    monkeypatch.setattr(config, "load_config", lambda config_path=None: cfg)
+    monkeypatch.setattr(
+        app,
+        "main",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("app.main should not run for doctor")),
+    )
+
+    calls: list[tuple[object, bool]] = []
+
+    def fake_doctor(c: object, quick: bool = False) -> tuple[bool, str]:
+        calls.append((c, quick))
+        return (True, "[PASS] All good")
+
+    monkeypatch.setattr(doctor, "run_doctor", fake_doctor)
+    assert cli.main(["doctor"]) == 0
+    assert "[PASS] All good" in capsys.readouterr().out
+    assert cli.main(["doctor", "--quick"]) == 0
+    assert cli.main(["--doctor", "--quick"]) == 0
+    assert calls == [(cfg, False), (cfg, True), (cfg, True)]
+
+    monkeypatch.setattr(doctor, "run_doctor", lambda c, quick=False: (False, "[FAIL] Broken"))
+    assert cli.main(["--doctor"]) == 1
+    assert "[FAIL] Broken" in capsys.readouterr().out
+
+
+def test_list_devices_flag_exits_early(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`beyond --list-devices` prints devices directly without loading config or app."""
+    import sounddevice as sd
+
+    monkeypatch.setattr(sd, "query_devices", lambda: "0 Fake Mic (2 in, 0 out)")
+    monkeypatch.setattr(
+        config,
+        "load_config",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("load_config should not run")),
+    )
+    monkeypatch.setattr(
+        app,
+        "main",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("app.main should not run")),
+    )
+
+    rc = cli.main(["--list-devices"])
 
     assert rc == 0
-    assert calls == [["--doctor"]]
+    assert "Fake Mic" in capsys.readouterr().out
+
+
+def test_install_and_remove_startup_flags_exit_early(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """`beyond --install-startup` and `--remove-startup` run directly in cli."""
+    from beyond import autostart
+
+    monkeypatch.setattr(
+        config,
+        "load_config",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("load_config should not run")),
+    )
+    monkeypatch.setattr(
+        app,
+        "main",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("app.main should not run")),
+    )
+    installed_calls: list[tuple[Path, Path]] = []
+
+    def fake_install(py_exe: Path, script_path: Path) -> Path:
+        installed_calls.append((py_exe, script_path))
+        return tmp_path / "Beyond.bat"
+
+    monkeypatch.setattr(autostart, "install_startup", fake_install)
+    monkeypatch.setattr(autostart, "remove_startup", lambda: "Removed Beyond.bat")
+
+    assert cli.main(["--install-startup"]) == 0
+    assert len(installed_calls) == 1
+    assert "Beyond.bat" in capsys.readouterr().out
+
+    assert cli.main(["--remove-startup"]) == 0
+    assert "Removed Beyond.bat" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
