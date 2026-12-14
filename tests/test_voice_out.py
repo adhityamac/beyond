@@ -551,3 +551,128 @@ def test_speaker_tts_engine_modes_and_fallbacks(
     )
     assert calls == ["sapi"]
     assert np.array_equal(played[0][0], sapi_audio[0])
+
+
+def test_sentence_splitter_handles_abbreviations_decimals_ellipses_and_fragments() -> None:
+    from beyond.voice_out import SentenceSplitter, split_sentences
+
+    # Abbreviations & initials do not split prematurely
+    sents, rem = split_sentences(
+        "Dr. Smith met J. K. Rowling at 3.14 p.m. in the U.S. today. Next sentence!",
+        final=True,
+    )
+    assert rem == ""
+    assert sents == [
+        "Dr. Smith met J. K. Rowling at 3.14 p.m. in the U.S. today.",
+        "Next sentence!",
+    ]
+
+    # Decimals, prices, versions
+    sents, _ = split_sentences("Pi is 3.14159 and v1.2.3 costs $19.99. Done!", final=True)
+    assert sents == ["Pi is 3.14159 and v1.2.3 costs $19.99.", "Done!"]
+
+    # Ellipses: lowercase continuation stays merged; uppercase starts new sentence
+    sents, _ = split_sentences("Wait... let me think. Okay... Next topic!", final=True)
+    assert sents == ["Wait... let me think.", "Okay...", "Next topic!"]
+
+    # Short fragments & numbered list prefixes merge with following sentence, trailing flushes
+    sents, rem = split_sentences("1. First item. Hi. How are you? Trailing", final=False)
+    assert sents == ["1. First item.", "Hi. How are you?"]
+    assert rem == "Trailing"
+
+    # Incremental chunking across boundaries (mid-ellipsis, mid-decimal, trailing text)
+    splitter = SentenceSplitter(min_chars=4)
+    assert splitter.feed("Wait.") == []
+    assert splitter.feed(".") == []
+    assert splitter.feed(". let me check. Value is 3.") == ["Wait... let me check."]
+    assert splitter.feed("14") == []
+    assert splitter.flush() == "Value is 3.14"
+
+
+def test_speaker_say_stream_incremental_order_and_backwards_compat() -> None:
+    synthesized: list[str] = []
+    played: list[str] = []
+    first_played = threading.Event()
+    allow_second_chunk = threading.Event()
+
+    def fake_synth(text: str):
+        synthesized.append(text)
+        idx = len(synthesized)
+        return np.array([idx], dtype=np.int16), 16000
+
+    def fake_play(audio: np.ndarray, sr: int) -> None:
+        played.append(f"#{int(audio[0])}")
+        if int(audio[0]) == 1:
+            first_played.set()
+
+    def chunk_gen():
+        yield "First sentence. "
+        assert first_played.wait(timeout=2.0), "First sentence should play before stream ends"
+        allow_second_chunk.wait(timeout=2.0)
+        yield "Second sentence. "
+        yield "Trailing part"
+
+    with Speaker(synth_fn=fake_synth, play_fn=fake_play, stop_fn=lambda: None) as speaker:
+        allow_second_chunk.set()
+        gen = speaker.say_stream(chunk_gen())
+        assert gen == 0
+        assert speaker.wait_idle(timeout=3.0)
+        assert synthesized == ["First sentence.", "Second sentence.", "Trailing part"]
+        assert played == ["#1", "#2", "#3"]
+
+        # Backwards-compatible Speaker.say(text)
+        say_gen = speaker.say("Single call.")
+        assert say_gen == 0
+        assert speaker.wait_idle(timeout=2.0)
+        assert synthesized[-1] == "Single call."
+        assert played[-1] == "#4"
+
+
+def test_speaker_say_stream_interrupt_cancels_remaining_sentences() -> None:
+    synthesized: list[str] = []
+    played: list[str] = []
+    first_playing = threading.Event()
+    release_play = threading.Event()
+    unreached_chunk_yielded = False
+
+    def fake_synth(text: str):
+        synthesized.append(text)
+        return np.array([len(synthesized)], dtype=np.int16), 16000
+
+    def fake_play(audio: np.ndarray, sr: int) -> None:
+        played.append(f"#{int(audio[0])}")
+        if int(audio[0]) == 1:
+            first_playing.set()
+            release_play.wait(timeout=2.0)
+
+    def chunk_gen():
+        nonlocal unreached_chunk_yielded
+        yield "First sentence. "
+        assert first_playing.wait(timeout=2.0)
+        yield "Second sentence. "
+        unreached_chunk_yielded = True
+        yield "Third sentence."
+
+    with Speaker(synth_fn=fake_synth, play_fn=fake_play, stop_fn=lambda: None) as speaker:
+        def trigger_interrupt() -> None:
+            assert first_playing.wait(timeout=2.0)
+            speaker.interrupt()
+            release_play.set()
+
+        t = threading.Thread(target=trigger_interrupt, daemon=True)
+        t.start()
+        gen = speaker.say_stream(chunk_gen())
+        t.join(timeout=2.0)
+
+        assert gen == 0
+        assert speaker.current_generation() == 1
+        assert speaker.wait_idle(timeout=2.0)
+        assert not unreached_chunk_yielded
+        assert "Third sentence." not in synthesized
+        assert played == ["#1"]
+
+        # Subsequent speech after interrupt works under new generation
+        speaker.say("After interrupt.")
+        assert speaker.wait_idle(timeout=2.0)
+        assert synthesized[-1] == "After interrupt."
+        assert played[-1] == "#2"

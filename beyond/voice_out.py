@@ -3,214 +3,40 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import concurrent.futures
-import io
-import os
 import queue
-import re
-import subprocess
+import subprocess  # noqa: F401 - kept for monkeypatching in tests
 import threading
-import wave
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
-import edge_tts
-import miniaudio
+import edge_tts  # noqa: F401 - kept for monkeypatching in tests
+import miniaudio  # noqa: F401 - kept for monkeypatching in tests
 import numpy as np
-import sounddevice as sd
+import sounddevice as sd  # noqa: F401 - kept for monkeypatching in tests
 
-try:
-    from beyond.text import clean_for_speech
-except ImportError:
-    _EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]")
+from beyond.voice_stream import SentenceSplitter, split_sentences
+from beyond.voice_synth import (
+    AudioData,
+    _default_play,
+    _default_stop,
+    clean_for_speech,
+    run_speaker_event_loop,
+    synth_edge_sync,
+    synthesize_local_neural,
+    synthesize_sapi,
+)
 
-    def clean_for_speech(s: str) -> str:
-        """Strip URLs, emojis, and markdown symbols before TTS."""
-        s = re.sub(r"https?://\S+", "", s)
-        s = _EMOJI_RE.sub("", s)
-        s = re.sub(r"[*_`#>~|]", "", s)
-        return re.sub(r"\s+", " ", s).strip()
+__all__ = [
+    "AudioData",
+    "SentenceSplitter",
+    "Speaker",
+    "split_sentences",
+    "synthesize_local_neural",
+    "synthesize_sapi",
+]
 
-
-AudioData = tuple[np.ndarray, int]
 _VALID_TTS_ENGINES = ("auto", "local", "edge", "sapi")
-
-_SAPI_PS_SCRIPT = """
-Add-Type -AssemblyName System.Speech
-$text = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:BEYOND_TTS_TEXT_B64))
-$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
-$ms = New-Object System.IO.MemoryStream
-try {
-    $synth.SetOutputToWaveStream($ms)
-    $synth.Speak($text)
-    [Convert]::ToBase64String($ms.ToArray())
-} finally {
-    $synth.Dispose()
-    $ms.Dispose()
-}
-""".strip()
-
-
-def _default_play(audio: np.ndarray, sample_rate: int) -> None:
-    sd.play(audio, sample_rate)
-    sd.wait()
-
-
-def _default_stop() -> None:
-    try:
-        sd.stop()
-    except Exception:
-        pass
-
-
-def synthesize_sapi(text: str) -> AudioData | None:
-    """Offline Windows SAPI fallback returning PCM int16 audio and sample rate.
-
-    Uses PowerShell System.Speech writing WAV to an in-memory stream encoded as
-    base64 so playback goes through sounddevice and supports uniform Esc interrupts.
-    """
-    cleaned = clean_for_speech(text)
-    if not cleaned:
-        return None
-
-    env = os.environ.copy()
-    env["BEYOND_TTS_TEXT_B64"] = base64.b64encode(cleaned.encode("utf-8")).decode("ascii")
-
-    try:
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _SAPI_PS_SCRIPT],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            env=env,
-        )
-        if proc.returncode != 0:
-            err = (proc.stderr or "").strip() or f"exit code {proc.returncode}"
-            print(f"[sapi tts error] {err}")
-            return None
-
-        b64_wav = (proc.stdout or "").strip()
-        if not b64_wav:
-            return None
-
-        wav_bytes = base64.b64decode(b64_wav)
-        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-            nchannels = wf.getnchannels()
-            sampwidth = wf.getsampwidth()
-            framerate = wf.getframerate()
-            nframes = wf.getnframes()
-            raw = wf.readframes(nframes)
-
-        if not raw or nframes == 0:
-            return None
-
-        if sampwidth == 2:
-            samples = np.frombuffer(raw, dtype=np.int16)
-        elif sampwidth == 1:
-            samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.int16) - 128) << 8
-        elif sampwidth == 4:
-            samples = (np.frombuffer(raw, dtype=np.int32) >> 16).astype(np.int16)
-        else:
-            print(f"[sapi tts error] unsupported WAV sample width: {sampwidth}")
-            return None
-
-        if nchannels > 1:
-            samples = samples.reshape(-1, nchannels)[:, 0]
-
-        return samples.copy(), int(framerate)
-    except Exception as exc:
-        print(f"[sapi tts error] {exc}")
-        return None
-
-
-def _to_int16_audio(samples: object, sample_rate: int) -> AudioData | None:
-    """Normalize float32/int16/bytes audio samples to mono int16 ndarray."""
-    if isinstance(samples, (bytes, bytearray)):
-        arr = np.frombuffer(samples, dtype=np.int16).copy()
-    else:
-        arr = np.asarray(samples)
-
-    if arr.size == 0:
-        return None
-
-    if arr.ndim > 1:
-        arr = np.squeeze(arr)
-        if arr.ndim > 1:
-            arr = arr[:, 0]
-
-    if np.issubdtype(arr.dtype, np.floating):
-        arr = (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
-    elif arr.dtype != np.int16:
-        arr = arr.astype(np.int16)
-    else:
-        arr = arr.copy()
-
-    return arr, int(sample_rate)
-
-
-def synthesize_local_neural(
-    text: str,
-    model_path: Path | None = None,
-    voices_path: Path | None = None,
-    voice: str = "af_heart",
-    speed: float = 1.0,
-) -> tuple[np.ndarray, int] | None:
-    """Offline neural TTS via optional kokoro_onnx or piper, returning int16 PCM.
-
-    Returns None gracefully if text is empty, model files are missing, or
-    neither optional backend library is available.
-    """
-    cleaned = clean_for_speech(text)
-    if not cleaned or model_path is None:
-        return None
-
-    model_p = Path(model_path)
-    if not model_p.is_file():
-        return None
-
-    voices_p = Path(voices_path) if voices_path is not None else None
-    if voices_p is not None and not voices_p.is_file():
-        return None
-
-    try:
-        import kokoro_onnx  # type: ignore[import-not-found]
-    except ImportError:
-        kokoro_onnx = None
-
-    if kokoro_onnx is not None:
-        try:
-            if voices_p is not None:
-                kokoro = kokoro_onnx.Kokoro(str(model_p), str(voices_p))
-            else:
-                kokoro = kokoro_onnx.Kokoro(str(model_p))
-            samples, sample_rate = kokoro.create(cleaned, voice=voice, speed=speed)
-            audio = _to_int16_audio(samples, sample_rate)
-            if audio is not None:
-                return audio
-        except Exception as exc:
-            print(f"[local tts error] kokoro_onnx failed: {exc}")
-
-    try:
-        from piper.voice import PiperVoice  # type: ignore[import-not-found]
-    except ImportError:
-        PiperVoice = None
-
-    if PiperVoice is not None:
-        try:
-            if voices_p is not None:
-                piper_voice = PiperVoice.load(str(model_p), config_path=str(voices_p))
-            else:
-                piper_voice = PiperVoice.load(str(model_p))
-            raw = b"".join(piper_voice.synthesize_stream_raw(cleaned))
-            sample_rate = int(getattr(getattr(piper_voice, "config", None), "sample_rate", 22050))
-            audio = _to_int16_audio(raw, sample_rate)
-            if audio is not None:
-                return audio
-        except Exception as exc:
-            print(f"[local tts error] piper failed: {exc}")
-
-    return None
 
 
 class Speaker:
@@ -255,7 +81,8 @@ class Speaker:
         self._loop = asyncio.new_event_loop()
         self._loop_ready = threading.Event()
         self._loop_thread = threading.Thread(
-            target=self._run_event_loop,
+            target=run_speaker_event_loop,
+            args=(self._loop, self._loop_ready),
             name="speaker-asyncio",
             daemon=True,
         )
@@ -263,32 +90,13 @@ class Speaker:
         self._loop_ready.wait(timeout=5.0)
 
         self._synth_thread = threading.Thread(
-            target=self._synth_loop,
-            name="speaker-synth",
-            daemon=True,
+            target=self._synth_loop, name="speaker-synth", daemon=True
         )
         self._play_thread = threading.Thread(
-            target=self._play_loop,
-            name="speaker-play",
-            daemon=True,
+            target=self._play_loop, name="speaker-play", daemon=True
         )
         self._synth_thread.start()
         self._play_thread.start()
-
-    def _run_event_loop(self) -> None:
-        asyncio.set_event_loop(self._loop)
-        self._loop.call_soon(self._loop_ready.set)
-        try:
-            self._loop.run_forever()
-        finally:
-            pending_tasks = asyncio.all_tasks(self._loop)
-            for task in pending_tasks:
-                task.cancel()
-            if pending_tasks:
-                self._loop.run_until_complete(
-                    asyncio.gather(*pending_tasks, return_exceptions=True)
-                )
-            self._loop.close()
 
     def _is_closed(self) -> bool:
         with self._lock:
@@ -304,6 +112,15 @@ class Speaker:
         with self._lock:
             return gen_id != self._gen_id
 
+    def _enqueue(self, text: str, gen: int) -> bool:
+        """Queue ``text`` only if ``gen`` is still active and speaker is open."""
+        with self._cond:
+            if self._closed or gen != self._gen_id:
+                return False
+            self._pending += 1
+            self._text_q.put((gen, text))
+            return True
+
     def say(self, text: str) -> int:
         """Queue ``text`` for synthesis and playback under the current generation."""
         print(f"{self.name}: {text}")
@@ -314,6 +131,33 @@ class Speaker:
             self._pending += 1
             self._text_q.put((gen, text))
             return gen
+
+    def say_stream(self, chunks: Iterable[str], *, min_chars: int = 4) -> int:
+        """Stream text chunks, queuing each completed sentence as it arrives.
+
+        Stops consuming/queuing immediately if ``interrupt()`` or ``close()``
+        advances the generation ID. Returns the generation ID captured at start.
+        """
+        with self._cond:
+            gen = self._gen_id
+            if self._closed:
+                return gen
+
+        splitter = SentenceSplitter(min_chars=min_chars)
+        for chunk in chunks:
+            if self.is_interrupted(gen) or self._is_closed():
+                return gen
+            for sentence in splitter.feed(chunk):
+                if not self._enqueue(sentence, gen):
+                    return gen
+                print(f"{self.name}: {sentence}")
+
+        if self.is_interrupted(gen) or self._is_closed():
+            return gen
+        tail = splitter.flush()
+        if tail and self._enqueue(tail, gen):
+            print(f"{self.name}: {tail}")
+        return gen
 
     def interrupt(self) -> None:
         """Invalidate queued/playing audio and advance the generation counter."""
@@ -375,97 +219,46 @@ class Speaker:
             if self._pending == 0:
                 self._cond.notify_all()
 
-    async def _fetch_edge_audio(self, cleaned_text: str) -> bytes:
-        buf = bytearray()
-        communicator = edge_tts.Communicate(cleaned_text, self.voice, rate=self.tts_rate)
-        async for chunk in communicator.stream():
-            if chunk.get("type") == "audio":
-                buf += chunk["data"]
-        return bytes(buf)
+    def _set_active_future(self, fut: concurrent.futures.Future[bytes] | None) -> None:
+        with self._lock:
+            self._active_future = fut
 
-    def _synth_edge(self, cleaned: str, gen: int) -> tuple[AudioData | None, bool]:
-        """Synthesize via edge-tts. Returns (audio, cancelled)."""
-        try:
-            fut = asyncio.run_coroutine_threadsafe(
-                self._fetch_edge_audio(cleaned),
-                self._loop,
-            )
-            with self._lock:
-                if gen != self._gen_id or self._closed:
-                    fut.cancel()
-                    return None, True
-                self._active_future = fut
-            try:
-                mp3_bytes = fut.result()
-            finally:
-                with self._lock:
-                    if self._active_future is fut:
-                        self._active_future = None
-
-            if self.is_interrupted(gen) or self._is_closed():
-                return None, True
-            if not mp3_bytes:
-                raise RuntimeError("edge-tts returned empty audio")
-
-            dec = miniaudio.decode(
-                mp3_bytes,
-                output_format=miniaudio.SampleFormat.SIGNED16,
-                nchannels=1,
-                sample_rate=24000,
-            )
-            audio_data: AudioData = (
-                np.frombuffer(dec.samples, dtype=np.int16).copy(),
-                int(dec.sample_rate),
-            )
-            return audio_data, False
-        except concurrent.futures.CancelledError:
-            return None, True
-        except Exception as exc:
-            if self.is_interrupted(gen) or self._is_closed():
-                return None, True
-            print(f"[tts error] {exc}; falling back to SAPI")
-            return None, False
-
-    def _try_local_neural(self, cleaned: str) -> AudioData | None:
-        try:
-            return synthesize_local_neural(
-                cleaned,
-                model_path=self.local_tts_model,
-                voices_path=self.local_tts_voices,
-            )
-        except Exception as exc:
-            print(f"[local tts error] {exc}")
-            return None
+    def _is_stale(self, gen: int) -> bool:
+        return self.is_interrupted(gen) or self._is_closed()
 
     def _default_synth(self, text: str, gen: int) -> AudioData | None:
         cleaned = clean_for_speech(text)
-        if not cleaned:
+        if not cleaned or self._is_stale(gen):
             return None
-        if self.is_interrupted(gen) or self._is_closed():
-            return None
-
         if self.tts_engine == "sapi":
             return synthesize_sapi(cleaned)
 
         if self.tts_engine in ("local", "auto") and (
             self.tts_engine == "local" or self.local_tts_model is not None
         ):
-            audio = self._try_local_neural(cleaned)
-            if self.is_interrupted(gen) or self._is_closed():
+            try:
+                audio = synthesize_local_neural(
+                    cleaned, model_path=self.local_tts_model, voices_path=self.local_tts_voices
+                )
+            except Exception as exc:
+                print(f"[local tts error] {exc}")
+                audio = None
+            if self._is_stale(gen):
                 return None
             if audio is not None:
                 return audio
 
         if self.tts_engine in ("edge", "auto"):
-            audio, cancelled = self._synth_edge(cleaned, gen)
-            if cancelled or self.is_interrupted(gen) or self._is_closed():
+            audio, cancelled = synth_edge_sync(
+                cleaned, self.voice, self.tts_rate, self._loop,
+                lambda: self._is_stale(gen), self._set_active_future,
+            )
+            if cancelled or self._is_stale(gen):
                 return None
             if audio is not None:
                 return audio
 
-        if self.is_interrupted(gen) or self._is_closed():
-            return None
-        return synthesize_sapi(cleaned)
+        return None if self._is_stale(gen) else synthesize_sapi(cleaned)
 
     def _synth_loop(self) -> None:
         while True:
