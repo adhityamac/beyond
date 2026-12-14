@@ -48,13 +48,18 @@ class StatusPill:
         on_interrupt: Callable[[], None] | None = None,
         enabled: bool = True,
         title: str = "Beyond",
+        on_stop: Callable[[], None] | None = None,
+        on_mute: Callable[[bool], None] | None = None,
     ) -> None:
         self._on_interrupt = on_interrupt
+        self._on_stop = on_stop
+        self._on_mute = on_mute
         self._enabled = bool(enabled)
         self._title = title
 
         self._state = "idle"
         self._visible = True
+        self._muted = False
         self._lock = threading.Lock()
         self._queue: queue.Queue[tuple[str, Any]] = queue.Queue()
 
@@ -68,6 +73,7 @@ class StatusPill:
         self._canvas: Any = None
         self._dot_id: Any = None
         self._label: Any = None
+        self._mute_btn: Any = None
 
         self._drag_start_x_root = 0
         self._drag_start_y_root = 0
@@ -138,6 +144,38 @@ class StatusPill:
         with self._lock:
             return self._state
 
+    @property
+    def is_muted(self) -> bool:
+        """Return whether microphone/audio is currently muted."""
+        with self._lock:
+            return self._muted
+
+    def trigger_stop(self) -> None:
+        """Invoke the stop callback safely."""
+        if self._on_stop is None:
+            return
+        try:
+            self._on_stop()
+        except Exception:
+            logger.exception("Error in StatusPill on_stop callback")
+
+    def toggle_mute(self) -> bool:
+        """Toggle mute state, notify on_mute, and return the new muted state."""
+        with self._lock:
+            self._muted = not self._muted
+            muted = self._muted
+            can_enqueue = self._enabled and not self._closed and self._tk_available
+
+        if can_enqueue:
+            self._queue.put(("mute", muted))
+
+        if self._on_mute is not None:
+            try:
+                self._on_mute(muted)
+            except Exception:
+                logger.exception("Error in StatusPill on_mute callback")
+        return muted
+
     def _run_ui(self) -> None:
         """Initialize tkinter widgets and run the UI event loop."""
         try:
@@ -175,6 +213,7 @@ class StatusPill:
             self._canvas = None
             self._dot_id = None
             self._label = None
+            self._mute_btn = None
 
     def _build_ui(self, tk: Any, root: Any) -> None:
         """Configure the borderless, topmost, compact dark pill widgets."""
@@ -217,6 +256,28 @@ class StatusPill:
         self._dot_id = dot_id
         self._label = label
 
+        button_cls = getattr(tk, "Button", None)
+        if button_cls is not None:
+            btn_kw = {
+                "bg": PILL_BG,
+                "fg": PILL_SUBTLE,
+                "bd": 0,
+                "highlightthickness": 0,
+                "font": ("Segoe UI", 8),
+                "padx": 4,
+            }
+            if self._on_mute is not None:
+                mute_text = "Unmute" if self.is_muted else "Mute"
+                self._mute_btn = button_cls(
+                    frame, text=mute_text, command=self.toggle_mute, **btn_kw
+                )
+                self._mute_btn.pack(side="left", padx=(6, 0))
+            if self._on_stop is not None:
+                stop_btn = button_cls(
+                    frame, text="Stop", command=self.trigger_stop, **btn_kw
+                )
+                stop_btn.pack(side="left", padx=(4, 0))
+
         for widget in (root, frame, canvas, label):
             widget.bind("<ButtonPress-1>", self._on_press)
             widget.bind("<B1-Motion>", self._on_motion)
@@ -246,6 +307,9 @@ class StatusPill:
                 self._apply_state(value)
             elif cmd == "visible":
                 self._apply_visible(bool(value))
+            elif cmd == "mute":
+                if self._mute_btn is not None:
+                    self._mute_btn.config(text="Unmute" if bool(value) else "Mute")
             elif cmd == "close":
                 should_stop = True
 

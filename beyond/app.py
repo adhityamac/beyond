@@ -257,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
                 StatusPill,
                 {
                     "on_interrupt": speaker.interrupt,
+                    "on_stop": speaker.interrupt,
                     "enabled": True,
                     "title": config.name,
                 },
@@ -317,6 +318,11 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         keyboard.add_hotkey("esc", speaker.interrupt)
+        if not args.text and getattr(config, "hotkey", None):
+            try:
+                keyboard.add_hotkey(config.hotkey, speaker.interrupt)
+            except Exception:
+                pass
 
         speech_input: Any = None
         if not args.text:
@@ -378,14 +384,22 @@ def main(argv: list[str] | None = None) -> int:
                     speaker.interrupt()
 
             tray = TrayController(
-                enabled=True,
-                on_toggle_pill=_toggle_pill,
-                on_toggle_dnd=_toggle_dnd,
-                on_toggle_wake=_toggle_wake,
-                on_quit=_quit_from_tray,
+                **_compatible_kwargs(
+                    TrayController,
+                    {
+                        "enabled": True,
+                        "on_toggle_pill": _toggle_pill,
+                        "on_toggle_dnd": _toggle_dnd,
+                        "on_toggle_wake": _toggle_wake,
+                        "on_stop": speaker.interrupt,
+                        "on_quit": _quit_from_tray,
+                    },
+                )
             )
             tray.start()
 
+        if getattr(config, "knowledge_dirs", None) and hasattr(kb, "start_background_index"):
+            kb.start_background_index(config.knowledge_dirs)
         proactive_engine.start()
         try:
             while not stop_requested.is_set():
