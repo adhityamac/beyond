@@ -381,3 +381,61 @@ def test_background_index_validates_interval_and_closed_state(
     k.close()
     with pytest.raises(RuntimeError, match="closed"):
         k.start_background_index([tmp_path])
+
+
+def test_embed_read_timeout_degrades_gracefully(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A simulated httpx.ReadTimeout during embedding degrades to keyword search without raising."""
+    import httpx
+    import beyond.knowledge as kb_mod
+
+    class FailingClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def embed(self, **kwargs: object) -> object:
+            raise httpx.ReadTimeout("simulated read timeout")
+
+    monkeypatch.setattr(kb_mod, "_EMBED_CLIENT", None)
+    monkeypatch.setattr(kb_mod.ollama, "Client", FailingClient)
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "guide.md").write_text("Python asyncio event loop guide.", encoding="utf-8")
+
+    with KnowledgeBase(db_path=tmp_path / "timeout_kb.db") as k:
+        with caplog.at_level("WARNING"):
+            stats = k.index_folders([notes])
+            assert stats["indexed_files"] == 1
+            hits = k.search("asyncio", limit=3)
+            assert len(hits) == 1
+            assert "asyncio" in hits[0]["content"]
+
+            sid = k.save_session_summary("Discussed python asyncio timeout", turns_count=2)
+            assert sid > 0
+            sessions = k.recall_sessions("asyncio", limit=2)
+            assert len(sessions) == 1
+            assert "asyncio timeout" in sessions[0]["summary"]
+
+    assert any("timed out" in rec.message.lower() or "failed" in rec.message.lower() for rec in caplog.records)
+
+
+def test_save_session_summary_embed_false_skips_ollama(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """save_session_summary(..., embed=False) writes directly to SQLite without calling Ollama."""
+    import beyond.knowledge as kb_mod
+
+    def fail_if_called(*args: object, **kwargs: object) -> object:
+        raise AssertionError("Ollama embed must not be called when embed=False")
+
+    monkeypatch.setattr(kb_mod, "_EMBED_CLIENT", None)
+    monkeypatch.setattr(kb_mod.ollama, "Client", fail_if_called)
+
+    with KnowledgeBase(db_path=tmp_path / "no_embed.db") as k:
+        sid = k.save_session_summary("Clean Ctrl+C shutdown summary", turns_count=3, embed=False)
+        assert sid > 0
+        rows = k.recall_sessions("", limit=5)
+        assert len(rows) == 1
+        assert rows[0]["summary"] == "Clean Ctrl+C shutdown summary"

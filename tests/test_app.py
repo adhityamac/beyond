@@ -626,6 +626,9 @@ def test_main_no_pill_flag_skips_status_pill(
         def list_timers(self) -> list[dict[str, object]]:
             return []
 
+        def list_timers(self) -> list[str]:
+            return []
+
         def shutdown(self) -> None:
             pass
 
@@ -758,6 +761,9 @@ def test_main_loads_mcp_tools_and_closes_clients_in_finally(
         def list_timers(self) -> list[dict[str, object]]:
             return []
 
+        def list_timers(self) -> list[str]:
+            return []
+
         def shutdown(self) -> None:
             pass
 
@@ -859,6 +865,9 @@ def test_main_passes_phase9_tts_and_vad_kwargs_with_compatibility(
             pass
 
         def list_timers(self) -> list[dict[str, object]]:
+            return []
+
+        def list_timers(self) -> list[str]:
             return []
 
         def shutdown(self) -> None:
@@ -1058,6 +1067,9 @@ def test_main_wires_logging_and_tray_callbacks_and_respects_no_tray(
         def list_timers(self) -> list[dict[str, object]]:
             return []
 
+        def list_timers(self) -> list[str]:
+            return []
+
         def shutdown(self) -> None:
             pass
 
@@ -1193,3 +1205,119 @@ def test_main_wires_logging_and_tray_callbacks_and_respects_no_tray(
     )
     assert app_mod.main(["--no-tray"]) == 0
     assert tray_instances == []
+
+
+def test_ctrl_c_shutdown_saves_session_without_blocking_on_embed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ctrl+C shutdown saves session summary immediately without calling ollama.embed()."""
+    import time
+    import beyond.knowledge as kb_mod
+    from beyond.knowledge import KnowledgeBase
+
+    cfg = _fake_config(tmp_path)
+    embed_calls: list[object] = []
+
+    class BlockingClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def embed(self, **kwargs: object) -> object:
+            embed_calls.append(kwargs)
+            time.sleep(5.0)
+            raise AssertionError("embed should not be called during Ctrl+C shutdown")
+
+    monkeypatch.setattr(kb_mod, "_EMBED_CLIENT", None)
+    monkeypatch.setattr(kb_mod.ollama, "Client", BlockingClient)
+
+    class FakeMemoryStore:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeSpeaker:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def wait_idle(self) -> None:
+            pass
+
+        def say(self, text: str) -> None:
+            pass
+
+        def interrupt(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeTimerManager:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def list_timers(self) -> list[str]:
+            return []
+
+        def shutdown(self) -> None:
+            pass
+
+    class FakeProactiveEngine:
+        def __init__(self, **kwargs: object) -> None:
+            self.dnd = False
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+    class FakeBrain:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def think(self, history: list[dict[str, str]], text: str) -> str:
+            history.append({"role": "user", "content": text})
+            history.append({"role": "assistant", "content": "ok"})
+            return "ok"
+
+    prompts = iter(["hello before ctrl-c"])
+
+    def fake_input(_prompt: str = "") -> str:
+        try:
+            return next(prompts)
+        except StopIteration as exc:
+            raise KeyboardInterrupt from exc
+
+    monkeypatch.setattr(app_mod, "load_config", lambda config_path=None: cfg)
+    monkeypatch.setattr(app_mod, "setup_logging", lambda log_dir: None)
+    monkeypatch.setattr(app_mod, "pick_model", lambda m, explicit=False: m)
+    monkeypatch.setattr(app_mod, "detect_capabilities", lambda m: (True, True))
+    monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
+    monkeypatch.setattr(app_mod, "MemoryStore", FakeMemoryStore)
+    monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
+    monkeypatch.setattr(app_mod, "KnowledgeBase", KnowledgeBase)
+    monkeypatch.setattr(app_mod, "make_knowledge_tools", lambda kb, dirs: ())
+    monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
+    monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
+    monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
+    monkeypatch.setattr(app_mod, "StatusPill", lambda **kw: None)
+    monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
+    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
+    monkeypatch.setattr(builtins, "input", fake_input)
+
+    start = time.monotonic()
+    rc = app_mod.main(["--text", "--no-wake", "--no-tray"])
+    elapsed = time.monotonic() - start
+
+    assert rc == 0
+    assert elapsed < 1.0
+    assert embed_calls == []
+
+    with KnowledgeBase(db_path=cfg.knowledge_db_path) as check_kb:
+        sessions = check_kb.recall_sessions("", limit=5)
+        assert len(sessions) == 1
+        assert "hello before ctrl-c" in sessions[0]["summary"]

@@ -376,3 +376,27 @@ def test_close_runs_wal_checkpoint_truncate(tmp_path: Path) -> None:
     s.close()
 
     assert any("wal_checkpoint(TRUNCATE)" in stmt for stmt in executed_sql)
+
+
+def test_memory_embed_read_timeout_degrades_gracefully(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A simulated httpx.ReadTimeout during memory embedding degrades to keyword/recency."""
+    import httpx
+    import beyond.memory as mem_mod
+
+    class FailingClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def embed(self, **kwargs: object) -> object:
+            raise httpx.ReadTimeout("simulated read timeout")
+
+    monkeypatch.setattr(mem_mod, "_EMBED_CLIENT", None)
+    monkeypatch.setattr(mem_mod.ollama, "Client", FailingClient)
+
+    with MemoryStore(db_path=tmp_path / "timeout_mem.db") as s:
+        assert s.remember("User prefers dark mode") == "Saved."
+        hits = s.recall("dark mode", limit=3)
+        assert len(hits) == 1
+        assert "dark mode" in hits[0]["fact"]

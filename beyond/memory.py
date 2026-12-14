@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import httpx
 import numpy as np
 import ollama
 
@@ -19,6 +20,15 @@ from beyond.tools.meta import tool
 
 _DEFAULT_OLLAMA_EMBED = ollama.embed
 _EMBED_TIMEOUT_S = 5.0
+_EMBED_CLIENT: ollama.Client | None = None
+
+
+def _get_embed_client() -> ollama.Client:
+    """Return a shared Ollama client configured with the embedding timeout."""
+    global _EMBED_CLIENT
+    if _EMBED_CLIENT is None:
+        _EMBED_CLIENT = ollama.Client(timeout=_EMBED_TIMEOUT_S)
+    return _EMBED_CLIENT
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +129,7 @@ class MemoryStore:
         embed_call = (
             ollama.embed
             if ollama.embed is not _DEFAULT_OLLAMA_EMBED
-            else ollama.Client(timeout=_EMBED_TIMEOUT_S).embed
+            else _get_embed_client().embed
         )
         response = embed_call(
             model=self.embed_model,
@@ -137,8 +147,19 @@ class MemoryStore:
         """Embed text gracefully, returning (None, b'') if embedding fails."""
         try:
             raw = self._embed_fn(text)
+        except (
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            ConnectionError,
+            ollama.ResponseError,
+        ) as exc:
+            logger.warning(
+                "Embedding timed out or failed; falling back to keyword/recency: %s",
+                exc,
+            )
+            return None, b""
         except Exception as exc:
-            logger.warning("Embedding failed; falling back to keyword/recency: %s", exc)
+            logger.warning("Embedding failed; falling back to empty blob: %s", exc)
             return None, b""
 
         normed = _normalize_vector(raw)
