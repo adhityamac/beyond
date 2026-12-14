@@ -11,7 +11,16 @@ import numpy as np
 
 from beyond.vad import VoiceActivityDetector
 
-__all__ = ["AECProcessor", "BargeInGate", "create_aec"]
+__all__ = ["AECProcessor", "BargeInGate", "create_aec", "drain"]
+
+
+def drain(q: Any) -> None:
+    """Discard all currently queued items without blocking."""
+    while True:
+        try:
+            q.get_nowait()
+        except Exception:
+            break
 
 
 @runtime_checkable

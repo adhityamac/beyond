@@ -13,25 +13,18 @@ import numpy as np
 import sounddevice as sd
 from faster_whisper import WhisperModel
 
+from beyond.core.events import EventBus
 from beyond.core.text import is_wake, strip_wake_prefix
 from beyond.core.types import Audio
 from beyond.ports import STT
 from beyond.vad import VoiceActivityDetector, rms
-from beyond.voice_barge import BargeInGate, create_aec
+from beyond.voice_barge import BargeInGate, create_aec, drain
+from beyond.voice_partial import PartialEmitter
 
 __all__ = [
     "BargeInGate", "SpeechInput", "beep", "calibrate", "collect_until_silence",
     "create_aec", "drain", "record_held", "rms", "transcribe",
 ]
-
-
-def drain(q: queue.Queue[Any]) -> None:
-    """Discard all currently queued items without blocking."""
-    while True:
-        try:
-            q.get_nowait()
-        except queue.Empty:
-            break
 
 
 def beep(sample_rate: int = 16000) -> None:
@@ -72,7 +65,10 @@ def transcribe(
 
 
 def record_held(
-    q: queue.Queue[np.ndarray], hotkey: str, is_pressed_fn: Callable[[str], bool] | None = None
+    q: queue.Queue[np.ndarray],
+    hotkey: str,
+    is_pressed_fn: Callable[[str], bool] | None = None,
+    on_blocks: Callable[[list[np.ndarray]], Any] | None = None,
 ) -> np.ndarray | None:
     """Record audio blocks from ``q`` while ``hotkey`` remains pressed."""
     pressed = is_pressed_fn or keyboard.is_pressed
@@ -81,6 +77,8 @@ def record_held(
     while pressed(hotkey):
         try:
             blocks.append(q.get(timeout=0.1))
+            if on_blocks is not None:
+                on_blocks(blocks)
         except queue.Empty:
             pass
     drain(q)
@@ -90,6 +88,7 @@ def record_held(
 def collect_until_silence(
     q: queue.Queue[np.ndarray], speech_rms: float, max_duration: float = 15.0,
     no_speech_timeout: float = 5.0, silence_blocks: int = 12, vad: VoiceActivityDetector | None = None,
+    on_blocks: Callable[[list[np.ndarray]], Any] | None = None,
 ) -> np.ndarray | None:
     """Collect speech after wake detection until silence hysteresis or timeout."""
     if vad is not None:
@@ -110,6 +109,8 @@ def collect_until_silence(
             heard, quiet = True, 0
         else:
             quiet += 1
+        if heard and on_blocks is not None:
+            on_blocks(blocks)
         if heard and quiet >= silence_blocks:
             break
         if not heard and time.monotonic() - start > no_speech_timeout:
@@ -130,32 +131,29 @@ class SpeechInput:
         barge_in_enabled: bool = True, barge_in_threshold: float = 0.85,
         barge_in_guard_s: float = 0.35, barge_in_min_blocks: int = 2,
         on_barge_in: Callable[[], None] | None = None, speaker: Any = None,
-        require_aec: bool = True,
+        require_aec: bool = True, on_partial: Callable[[str], None] | None = None,
+        bus: EventBus | None = None, partial_interval_s: float = 0.6,
     ) -> None:
         self.stt_size, self.wake_word, self.wake_enabled = stt_size, wake_word, wake_enabled
         self.hotkey, self.sample_rate = hotkey, sample_rate
-        self.speech_rms: float | None = (
-            float(speech_rms) if speech_rms is not None and speech_rms > 0 else None
-        )
+        self.speech_rms: float | None = float(speech_rms) if speech_rms is not None and speech_rms > 0 else None
         self.stt_model, self.wake_model, self.stt = stt_model, wake_model, stt
         self.on_state, self.on_level = on_state, on_level
-        self.vad: VoiceActivityDetector = vad or VoiceActivityDetector(
-            model_path=vad_model_path, threshold=vad_threshold, sample_rate=sample_rate
-        )
+        self.vad: VoiceActivityDetector = vad or VoiceActivityDetector(model_path=vad_model_path, threshold=vad_threshold, sample_rate=sample_rate)
         self.aec = aec if aec is not None else (create_aec(sample_rate) if aec_enabled else None)
         self.barge_in_gate = BargeInGate(
             self.vad, self.aec, on_barge_in=on_barge_in, speaker=speaker,
             barge_in_enabled=barge_in_enabled, require_aec=require_aec,
-            vad_threshold=barge_in_threshold, guard_window_s=barge_in_guard_s,
-            min_speech_blocks=barge_in_min_blocks,
+            vad_threshold=barge_in_threshold, guard_window_s=barge_in_guard_s, min_speech_blocks=barge_in_min_blocks,
+        )
+        self.partial_emitter = PartialEmitter(
+            lambda a: self._transcribe_audio(a, beam=1),
+            on_partial=on_partial, bus=bus, interval_s=partial_interval_s, min_samples=int(sample_rate * 0.4),
         )
 
     def set_speaking(self, speaking: bool) -> None:
         """Notify the barge-in gate whether TTS playback is currently active."""
-        if speaking:
-            self.barge_in_gate.notify_tts_start()
-        else:
-            self.barge_in_gate.notify_tts_stop()
+        self.barge_in_gate.notify_tts_start() if speaking else self.barge_in_gate.notify_tts_stop()
 
     def _emit_state(self, state: str) -> None:
         if self.on_state is not None:
@@ -184,10 +182,11 @@ class SpeechInput:
         threshold = self.speech_rms if self.speech_rms is not None else self.calibrate()
         q: queue.Queue[np.ndarray] = queue.Queue()
         stream = self._open_stream(q)
+        self.partial_emitter.reset()
         self._emit_state("listening")
         try:
             with stream:
-                return collect_until_silence(q, speech_rms=threshold, vad=self.vad)
+                return collect_until_silence(q, speech_rms=threshold, vad=self.vad, on_blocks=self.partial_emitter.maybe_emit)
         except RuntimeError:
             raise
         except Exception as exc:
@@ -228,7 +227,10 @@ class SpeechInput:
         captured = list(ring) + queued
         tail = captured[-6:]
         if tail and self.vad.is_speech(np.concatenate(tail), rms_threshold=threshold)[0]:
-            trailing = collect_until_silence(q, speech_rms=threshold, no_speech_timeout=1.2, vad=self.vad)
+            self.partial_emitter.reset()
+            trailing = collect_until_silence(
+                q, speech_rms=threshold, no_speech_timeout=1.2, vad=self.vad, on_blocks=self.partial_emitter.maybe_emit,
+            )
             if trailing is not None:
                 captured.append(trailing)
         return np.concatenate(captured)
@@ -251,7 +253,8 @@ class SpeechInput:
                         blk = None
                     if keyboard.is_pressed(self.hotkey):
                         beep(self.sample_rate)
-                        return record_held(q, self.hotkey), "hotkey"
+                        self.partial_emitter.reset()
+                        return record_held(q, self.hotkey, on_blocks=self.partial_emitter.maybe_emit), "hotkey"
                     if blk is not None and self.barge_in_gate.is_active():
                         self.barge_in_gate.process_block(blk, speech_rms=threshold)
                     if blk is None or not self.wake_enabled:
@@ -270,11 +273,13 @@ class SpeechInput:
         finally:
             self._emit_state("idle")
 
-    def _transcribe_audio(self, audio: np.ndarray | None) -> str:
+    def _transcribe_audio(self, audio: np.ndarray | None, *, beam: int = 3) -> str:
         if self.stt is not None:
             payload = Audio(samples=audio, sample_rate=self.sample_rate) if audio is not None else None
             return self.stt.transcribe(payload, language="en")
-        return transcribe(self.stt_model, audio, sample_rate=self.sample_rate, beam=3, language="en")
+        if self.stt_model is None and beam == 1:
+            return ""
+        return transcribe(self.stt_model, audio, sample_rate=self.sample_rate, beam=beam, language="en")
 
     def listen_text(self) -> str:
         """Capture one utterance and transcribe it with the configured STT backend."""
@@ -282,13 +287,10 @@ class SpeechInput:
             raise RuntimeError("STT model is not loaded; call load_models() first.")
         audio, trigger = self.listen_once()
         text = self._transcribe_audio(audio)
-        if trigger != "wake":
-            return text
-        text = strip_wake_prefix(text, self.wake_word)
-        if text:
-            return text
-        beep(self.sample_rate)
-        follow_audio = self._collect_followup()
-        if follow_audio is None:
-            return ""
-        return strip_wake_prefix(self._transcribe_audio(follow_audio), self.wake_word)
+        final = text if trigger != "wake" else strip_wake_prefix(text, self.wake_word)
+        if trigger == "wake" and not final:
+            beep(self.sample_rate)
+            follow = self._collect_followup()
+            final = strip_wake_prefix(self._transcribe_audio(follow), self.wake_word) if follow is not None else ""
+        self.partial_emitter.emit_final(final)
+        return final

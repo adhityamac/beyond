@@ -541,3 +541,116 @@ def test_speech_input_listen_once_triggers_barge_in_during_speaking(
     assert trigger == "hotkey"
     assert audio is not None
     assert barge_calls == ["barge"]
+
+
+def test_partial_emitter_throttles_deduplicates_and_publishes_events() -> None:
+    from beyond.core.events import EventBus, TurnToken
+    from beyond.voice_partial import PartialEmitter
+
+    now = [1.0]
+    partials: list[str] = []
+    tokens: list[TurnToken] = []
+    bus = EventBus()
+    bus.subscribe(TurnToken, tokens.append)
+
+    responses = iter(["open", "open", "open note"])
+    emitter = PartialEmitter(
+        lambda _audio: next(responses),
+        on_partial=partials.append,
+        bus=bus,
+        interval_s=0.5,
+        min_samples=3200,
+        clock=lambda: now[0],
+    )
+
+    short_blk = np.ones(1600, dtype=np.float32)
+    # Too short (< 3200 samples)
+    assert emitter.maybe_emit([short_blk]) is None
+
+    # First valid emission at t=1.0
+    assert emitter.maybe_emit([short_blk, short_blk]) == "open"
+    assert partials == ["open"]
+
+    # Within throttle interval -> skipped
+    now[0] = 1.2
+    assert emitter.maybe_emit([short_blk, short_blk]) is None
+
+    # Same text at t=1.6 -> deduplicated
+    now[0] = 1.6
+    assert emitter.maybe_emit([short_blk, short_blk]) is None
+
+    # New text at t=2.2 -> emitted
+    now[0] = 2.2
+    assert emitter.maybe_emit([short_blk, short_blk, short_blk]) == "open note"
+    emitter.emit_final("open notepad")
+
+    assert partials == ["open", "open note"]
+    assert [(t.text, t.role, t.done) for t in tokens] == [
+        ("open", "user", False),
+        ("open note", "user", False),
+        ("open notepad", "user", True),
+    ]
+
+
+def test_speech_input_emits_partial_previews_and_retains_final_vad_transcribe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from beyond.core.events import EventBus, TurnToken
+
+    loud = np.full((3200, 1), 0.3, dtype=np.float32)
+    partials: list[str] = []
+    tokens: list[TurnToken] = []
+    bus = EventBus()
+    bus.subscribe(TurnToken, tokens.append)
+
+    transcribe_calls: list[dict] = []
+
+    class FakeSTTModel:
+        def transcribe(self, audio, **kw):
+            transcribe_calls.append(kw)
+            text = "check" if kw.get("beam_size") == 1 else "check the weather"
+            return [SimpleNamespace(text=text)], None
+
+    class FakeStream:
+        def __init__(self, **kw):
+            self.cb = kw["callback"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    stream_ref: list[FakeStream] = []
+
+    def make_stream(**kw):
+        s = FakeStream(**kw)
+        stream_ref.append(s)
+        return s
+
+    press_states = iter([True, True, True, False])
+
+    def fake_is_pressed(key: str) -> bool:
+        val = next(press_states, False)
+        if val and stream_ref:
+            stream_ref[0].cb(loud, 3200, None, None)
+        return val
+
+    monkeypatch.setattr(voice_in.sd, "InputStream", make_stream)
+    monkeypatch.setattr(voice_in.keyboard, "is_pressed", fake_is_pressed)
+    monkeypatch.setattr(voice_in, "beep", lambda sr=16000: None)
+
+    si = SpeechInput(
+        stt_model=FakeSTTModel(),
+        wake_enabled=False,
+        speech_rms=0.05,
+        on_partial=partials.append,
+        bus=bus,
+        partial_interval_s=0.0,
+    )
+    final_text = si.listen_text()
+    assert final_text == "check the weather"
+    assert partials == ["check"]
+    assert any(c.get("beam_size") == 3 and c.get("vad_filter") is True for c in transcribe_calls)
+    assert tokens[-1].text == "check the weather"
+    assert tokens[-1].done is True
