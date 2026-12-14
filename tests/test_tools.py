@@ -462,7 +462,27 @@ def test_build_tool_registry_accepts_extra_tools_and_exports_fetch_webpage(
             timer_manager=manager,
             extra_tools={"mcp_demo_ping": mcp_demo_ping},
         )
-        assert registry["fetch_webpage"] is tools_pkg.fetch_webpage
+        assert callable(registry["fetch_webpage"])
+        assert registry["fetch_webpage"].__name__ == "fetch_webpage"
         assert registry["mcp_demo_ping"] is mcp_demo_ping
+    finally:
+        manager.shutdown()
+
+
+def test_all_registered_tools_convert_to_ollama_schemas(tmp_path: Path) -> None:
+    from ollama._utils import convert_function_to_tool
+
+    manager = TimerManager()
+    try:
+        registry = build_tool_registry(
+            apps={"notepad": "notepad"},
+            allowed_dirs=[tmp_path],
+            timer_manager=manager,
+            routines={"focus mode": {"apps": ["notepad"]}},
+            vision_model="qwen35-abl-32k",
+        )
+        for name, fn in registry.items():
+            schema = convert_function_to_tool(fn)
+            assert schema.function.name == name
     finally:
         manager.shutdown()

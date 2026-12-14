@@ -19,7 +19,7 @@ from beyond.tools.system import (
 )
 from beyond.tools.timer_tools import make_timer_tools
 from beyond.tools.vision import get_active_window, make_vision_tools
-from beyond.tools.web_reader import fetch_webpage
+from beyond.tools.web_reader import make_web_reader_tool
 from beyond.tools.windows import (
     close_window,
     focus_window,
@@ -77,7 +77,7 @@ def build_tool_registry(
         media_control,
         brightness_control,
         system_power,
-        fetch_webpage,
+        make_web_reader_tool(),
         *timer_tools,
         *memory_tools,
         *proactive_tools,

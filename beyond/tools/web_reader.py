@@ -316,3 +316,19 @@ def fetch_webpage(
             return _truncate_text(text, max_chars)
 
     raise ValueError(f"Too many redirects (exceeded {_MAX_REDIRECTS} hops).")
+
+
+def make_web_reader_tool() -> Callable[[str, int], str]:
+    """Return an Ollama-compatible ``fetch_webpage`` tool without internal parameters."""
+
+    def fetch_webpage_tool(url: str, max_chars: int = 4000) -> str:
+        """Fetch a public web page safely and return clean truncated text.
+
+        Args:
+            url: Public ``http`` or ``https`` URL to fetch.
+            max_chars: Maximum number of characters to return (must be >= 1).
+        """
+        return fetch_webpage(url=url, max_chars=max_chars)
+
+    fetch_webpage_tool.__name__ = "fetch_webpage"
+    return fetch_webpage_tool
