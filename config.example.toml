@@ -4,6 +4,8 @@
 # Assistant identity and LLM settings
 name = "Beyond"
 model = "qwen35-abl-32k"              # Ollama chat model (or override via BEYOND_MODEL env var)
+heavy_model = ""                      # Optional heavy-tier model for complex coding/synthesis
+vram_profile = "standard"             # Hardware profile: "standard" (6-8 GB) or "high-vram"
 embed_model = "qwen3-embedding:0.6b"  # Ollama embedding model for semantic memory
 num_ctx = 32768                       # Context window; match Modelfile to avoid model reload
 keep_alive = "20m"                    # Unload model from VRAM after idle duration
@@ -13,6 +15,8 @@ max_history = 20                      # Maximum conversation turns retained in c
 hotkey = "f9"                         # Hold-to-talk key
 wake_enabled = true                   # Enable hands-free wake word detection
 wake_word = "beyond"                  # Spoken wake word
+barge_in_enabled = true               # Allow interrupting active TTS playback
+aec_enabled = true                    # Use acoustic echo cancellation for voice barge-in
 pill_enabled = true                   # Show floating status pill overlay
 
 # Speech synthesis and recognition
