@@ -100,6 +100,9 @@ class BeyondConfig:
     speech_rms: float | None = None
     top_k_memories: int = 6
     memory_dedup_threshold: float = 0.90
+    low_battery_threshold: int = 20
+    high_ram_threshold: int = 90
+    briefing_times: tuple[str, ...] = ()
     allowed_search_dirs: tuple[Path, ...] = field(
         default_factory=lambda: _resolve_search_dirs(DEFAULT_SEARCH_DIRS)
     )
@@ -187,6 +190,15 @@ def load_config(
         cfg.top_k_memories = int(toml_data["top_k_memories"])
     if "memory_dedup_threshold" in toml_data:
         cfg.memory_dedup_threshold = float(toml_data["memory_dedup_threshold"])
+    if "low_battery_threshold" in toml_data:
+        cfg.low_battery_threshold = int(toml_data["low_battery_threshold"])
+    if "high_ram_threshold" in toml_data:
+        cfg.high_ram_threshold = int(toml_data["high_ram_threshold"])
+    if "briefing_times" in toml_data:
+        raw_times = toml_data["briefing_times"]
+        if not isinstance(raw_times, list):
+            raise ValueError("briefing_times must be a list of strings")
+        cfg.briefing_times = tuple(str(t).strip() for t in raw_times if str(t).strip())
     if "allowed_search_dirs" in toml_data:
         raw_dirs = toml_data["allowed_search_dirs"]
         if not isinstance(raw_dirs, list):
@@ -271,6 +283,16 @@ def load_config(
         and env_map["BEYOND_MEMORY_DEDUP_THRESHOLD"].strip()
     ):
         cfg.memory_dedup_threshold = float(env_map["BEYOND_MEMORY_DEDUP_THRESHOLD"])
+    if (
+        "BEYOND_LOW_BATTERY_THRESHOLD" in env_map
+        and env_map["BEYOND_LOW_BATTERY_THRESHOLD"].strip()
+    ):
+        cfg.low_battery_threshold = int(env_map["BEYOND_LOW_BATTERY_THRESHOLD"])
+    if (
+        "BEYOND_HIGH_RAM_THRESHOLD" in env_map
+        and env_map["BEYOND_HIGH_RAM_THRESHOLD"].strip()
+    ):
+        cfg.high_ram_threshold = int(env_map["BEYOND_HIGH_RAM_THRESHOLD"])
     if "BEYOND_MEMORY_DB" in env_map and env_map["BEYOND_MEMORY_DB"].strip():
         cfg.memory_db_path = _resolve_path(
             env_map["BEYOND_MEMORY_DB"].strip(), resolved_base

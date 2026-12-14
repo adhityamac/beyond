@@ -46,6 +46,9 @@ def test_load_config_defaults_without_file(tmp_path: Path, monkeypatch: pytest.M
     assert cfg.speech_rms is None
     assert cfg.top_k_memories == 6
     assert cfg.memory_dedup_threshold == pytest.approx(0.90)
+    assert cfg.low_battery_threshold == 20
+    assert cfg.high_ram_threshold == 90
+    assert cfg.briefing_times == ()
     assert cfg.allowed_search_dirs == (
         fake_home / "Desktop",
         fake_home / "Documents",
@@ -69,6 +72,9 @@ def test_load_config_from_example_toml(tmp_path: Path, monkeypatch: pytest.Monke
     assert cfg.model_explicit is True
     assert cfg.pill_enabled is True
     assert "focus mode" in cfg.routines
+    assert cfg.low_battery_threshold == 20
+    assert cfg.high_ram_threshold == 90
+    assert cfg.briefing_times == ()
     assert cfg.speech_rms is None
     assert set(cfg.apps) == {
         "notepad",
@@ -148,6 +154,9 @@ sample_rate = 8000
 speech_rms = 0.02
 top_k_memories = 3
 memory_dedup_threshold = 0.80
+low_battery_threshold = 15
+high_ram_threshold = 80
+briefing_times = ["08:30", " 17:45 "]
 """,
         encoding="utf-8",
     )
@@ -170,6 +179,8 @@ memory_dedup_threshold = 0.80
         "BEYOND_SPEECH_RMS": "0.08",
         "BEYOND_TOP_K_MEMORIES": "9",
         "BEYOND_MEMORY_DEDUP_THRESHOLD": "0.95",
+        "BEYOND_LOW_BATTERY_THRESHOLD": "25",
+        "BEYOND_HIGH_RAM_THRESHOLD": "95",
         "BEYOND_MEMORY_DB": str(custom_db),
         "BEYOND_MEMORY_JSON": str(custom_json),
     }
@@ -193,6 +204,9 @@ memory_dedup_threshold = 0.80
     assert cfg.speech_rms == pytest.approx(0.08)
     assert cfg.top_k_memories == 9
     assert cfg.memory_dedup_threshold == pytest.approx(0.95)
+    assert cfg.low_battery_threshold == 25
+    assert cfg.high_ram_threshold == 95
+    assert cfg.briefing_times == ("08:30", "17:45")
     assert cfg.memory_db_path == custom_db
     assert cfg.memory_json_path == custom_json
 
@@ -255,4 +269,10 @@ def test_invalid_routines_table_raises_value_error(tmp_path: Path) -> None:
 
     (tmp_path / "config.toml").write_text('[routines]\nbad = "not-a-table"\n', encoding="utf-8")
     with pytest.raises(ValueError, match=r"\[routines\.bad\]"):
+        load_config(base_dir=tmp_path, env={})
+
+
+def test_invalid_briefing_times_raises_value_error(tmp_path: Path) -> None:
+    (tmp_path / "config.toml").write_text('briefing_times = "09:00"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="briefing_times"):
         load_config(base_dir=tmp_path, env={})

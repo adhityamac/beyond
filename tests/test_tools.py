@@ -386,3 +386,30 @@ def test_build_tool_registry_with_vision_model_registers_inspect_screen(
             assert registry[name].__doc__
     finally:
         manager.shutdown()
+
+
+def test_build_tool_registry_accepts_proactive_tools(tmp_path: Path) -> None:
+    from beyond import tools as tools_pkg
+
+    assert callable(tools_pkg.make_proactive_tools)
+
+    def set_dnd(enabled: bool) -> str:
+        """Toggle DND."""
+        return str(enabled)
+
+    def watch_process(target: str) -> str:
+        """Watch process."""
+        return target
+
+    manager = TimerManager()
+    try:
+        registry = build_tool_registry(
+            apps={"notepad": "notepad"},
+            allowed_dirs=[tmp_path],
+            timer_manager=manager,
+            proactive_tools=[set_dnd, watch_process],
+        )
+        assert registry["set_dnd"] is set_dnd
+        assert registry["watch_process"] is watch_process
+    finally:
+        manager.shutdown()

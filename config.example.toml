@@ -26,6 +26,11 @@ speech_rms = 0.0                      # Mic loudness threshold; 0.0 = auto-calib
 top_k_memories = 6                    # Number of semantic memories retrieved per turn
 memory_dedup_threshold = 0.90         # Cosine similarity threshold for deduplicating facts
 
+# Proactive engine settings
+low_battery_threshold = 20            # Warn when unplugged battery drops below (%)
+high_ram_threshold = 90               # Warn when RAM usage exceeds (%)
+briefing_times = []                   # Daily spoken briefing times (e.g. ["09:00", "18:00"])
+
 # File search sandbox
 allowed_search_dirs = ["Desktop", "Documents", "Downloads"]
 

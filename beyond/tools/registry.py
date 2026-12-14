@@ -35,6 +35,7 @@ def build_tool_registry(
     routines: Mapping[str, Mapping[str, Any]] | None = None,
     say_fn: Callable[[str], Any] | None = None,
     vision_model: str | None = None,
+    proactive_tools: Sequence[Callable] = (),
 ) -> dict[str, Callable]:
     """Assemble the complete tool dictionary keyed by function name.
 
@@ -49,6 +50,8 @@ def build_tool_registry(
         vision_model: Optional Ollama model name for on-demand screen inspection.
             ``get_active_window`` is always registered; ``inspect_screen`` is added
             when ``vision_model`` is provided.
+        proactive_tools: Optional sequence of proactive tool callables (e.g. set_dnd,
+            watch_process, briefing_now).
 
     Returns:
         Mapping of ``{tool_name: callable}`` suitable for Ollama tool calling.
@@ -69,6 +72,7 @@ def build_tool_registry(
         system_power,
         *timer_tools,
         *memory_tools,
+        *proactive_tools,
     ]
     if vision_model:
         all_tools.extend(make_vision_tools(model=vision_model))

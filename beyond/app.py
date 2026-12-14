@@ -15,7 +15,9 @@ import sounddevice as sd
 from beyond.brain import BeyondBrain, detect_capabilities, pick_model
 from beyond.config import load_config
 from beyond.memory import MemoryStore, make_memory_tools
+from beyond.proactive import ProactiveEngine
 from beyond.timers import TimerManager
+from beyond.tools.proactive_tools import make_proactive_tools
 from beyond.tools.registry import build_tool_registry
 from beyond.voice_in import SpeechInput
 from beyond.voice_out import Speaker
@@ -110,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     speaker: Any = None
     timer_manager: Any = None
     pill: Any = None
+    proactive_engine: Any = None
 
     try:
         memory = MemoryStore(
@@ -147,6 +150,19 @@ def main(argv: list[str] | None = None) -> int:
             speaker.say(f"Timer done: {label}.")
 
         timer_manager = TimerManager(on_fire=on_timer_fire)
+        proactive_engine = ProactiveEngine(
+            **_compatible_kwargs(
+                ProactiveEngine,
+                {
+                    "on_alert": speaker.say,
+                    "on_state": on_state,
+                    "timers_fn": timer_manager.list_timers,
+                    "low_battery_threshold": getattr(config, "low_battery_threshold", 20),
+                    "high_ram_threshold": getattr(config, "high_ram_threshold", 90),
+                    "briefing_times": getattr(config, "briefing_times", ()),
+                },
+            )
+        )
         memory_tools = make_memory_tools(memory)
         tool_kwargs = _compatible_kwargs(
             build_tool_registry,
@@ -158,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
                 "routines": getattr(config, "routines", {}),
                 "say_fn": speaker.say,
                 "vision_model": config.model,
+                "proactive_tools": make_proactive_tools(proactive_engine),
             },
         )
         tools = build_tool_registry(**tool_kwargs)
@@ -205,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(f"{how}. Esc stops speech. Ctrl+C quits.")
 
+        proactive_engine.start()
         try:
             while True:
                 if args.text:
@@ -220,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
         except (KeyboardInterrupt, EOFError):
             print("\nBye.")
     finally:
+        if proactive_engine is not None:
+            proactive_engine.stop()
         if pill is not None:
             pill.close()
         if timer_manager is not None:

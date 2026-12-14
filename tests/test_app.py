@@ -28,8 +28,10 @@ def _load_app_module():
         "beyond.voice_out": {"Speaker": object},
         "beyond.voice_in": {"SpeechInput": object},
         "beyond.ui_pill": {"StatusPill": object},
+        "beyond.proactive": {"ProactiveEngine": object},
         "beyond.timers": {"TimerManager": object},
         "beyond.tools": {},
+        "beyond.tools.proactive_tools": {"make_proactive_tools": lambda *a, **kw: ()},
         "beyond.tools.registry": {"build_tool_registry": lambda *a, **kw: {}},
     }
     added_stubs: list[str] = []
@@ -79,6 +81,9 @@ def _fake_config(tmp_path: Path) -> SimpleNamespace:
         memory_dedup_threshold=0.90,
         pill_enabled=True,
         routines={"focus": {"volume": 35}},
+        low_battery_threshold=20,
+        high_ram_threshold=90,
+        briefing_times=("09:00",),
         allowed_search_dirs=(tmp_path,),
         apps={"notepad": "notepad"},
         base_dir=tmp_path,
@@ -163,8 +168,22 @@ def test_main_text_mode_wires_subsystems_and_cleans_up(
             self.on_fire = on_fire
             events.append("timers:init")
 
+        def list_timers(self) -> list[dict[str, object]]:
+            return []
+
         def shutdown(self) -> None:
             events.append("timers:shutdown")
+
+    class FakeProactiveEngine:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+            events.append("proactive:init")
+
+        def start(self) -> None:
+            events.append("proactive:start")
+
+        def stop(self) -> None:
+            events.append("proactive:stop")
 
     class FakeBrain:
         def __init__(self, **kwargs: object) -> None:
@@ -188,6 +207,8 @@ def test_main_text_mode_wires_subsystems_and_cleans_up(
     monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ("mem_tool",))
     monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
     monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
+    monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ("pro_tool",))
     monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {"t": lambda: "x"})
     monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
     monkeypatch.setattr(app_mod, "SpeechInput", FailSpeechInput)
@@ -217,7 +238,10 @@ def test_main_text_mode_wires_subsystems_and_cleans_up(
         "memory:init",
         "speaker:init",
         "timers:init",
+        "proactive:init",
         "brain:init",
+        "proactive:start",
+        "proactive:stop",
         "timers:shutdown",
         "speaker:close",
         "memory:close",
@@ -260,8 +284,21 @@ def test_main_voice_mode_and_timer_callback_cleanup_on_error(
         def __init__(self, on_fire=None) -> None:
             captured_timer_cb.append(on_fire)
 
+        def list_timers(self) -> list[dict[str, object]]:
+            return []
+
         def shutdown(self) -> None:
             cleanup_order.append("timers")
+
+    class FakeProactiveEngine:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            cleanup_order.append("proactive")
 
     class FakeSpeechInput:
         loaded = False
@@ -290,6 +327,8 @@ def test_main_voice_mode_and_timer_callback_cleanup_on_error(
     monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
     monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
     monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
+    monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
     monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
     monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
     monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
@@ -300,7 +339,7 @@ def test_main_voice_mode_and_timer_callback_cleanup_on_error(
         app_mod.main([])
 
     assert FakeSpeechInput.loaded is True
-    assert cleanup_order == ["timers", "speaker", "memory"]
+    assert cleanup_order == ["proactive", "timers", "speaker", "memory"]
 
     # Verify timer fire callback announces via speaker.say
     cb = captured_timer_cb[0]
@@ -317,6 +356,7 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
     captured_tool_kw: dict[str, object] = {}
     captured_brain_kw: dict[str, object] = {}
     captured_speech_kw: dict[str, object] = {}
+    captured_proactive_kw: dict[str, object] = {}
     pill_instances: list[object] = []
 
     class FakeMemoryStore:
@@ -346,8 +386,21 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
         def __init__(self, on_fire=None) -> None:
             pass
 
+        def list_timers(self) -> list[dict[str, object]]:
+            return []
+
         def shutdown(self) -> None:
             events.append("timers:shutdown")
+
+    class FakeProactiveEngine:
+        def __init__(self, **kwargs: object) -> None:
+            captured_proactive_kw.update(kwargs)
+
+        def start(self) -> None:
+            events.append("proactive:start")
+
+        def stop(self) -> None:
+            events.append("proactive:stop")
 
     class FakeStatusPill:
         def __init__(self, **kwargs: object) -> None:
@@ -393,6 +446,8 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
     monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
     monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
     monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
+    monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ("set_dnd",))
     monkeypatch.setattr(app_mod, "StatusPill", FakeStatusPill)
     monkeypatch.setattr(app_mod, "build_tool_registry", fake_build_tool_registry)
     monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
@@ -406,9 +461,18 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
     pill = pill_instances[0]
     assert captured_tool_kw["routines"] == {"focus": {"volume": 35}}
     assert captured_tool_kw["vision_model"] == cfg.model
+    assert captured_tool_kw["proactive_tools"] == ("set_dnd",)
     assert callable(captured_tool_kw["say_fn"])
     assert captured_brain_kw["on_state"] == pill.set_state
     assert captured_speech_kw["on_state"] == pill.set_state
+    assert captured_proactive_kw["on_state"] == pill.set_state
+    assert callable(captured_proactive_kw["on_alert"])
+    assert callable(captured_proactive_kw["timers_fn"])
+    assert captured_proactive_kw["low_battery_threshold"] == 20
+    assert captured_proactive_kw["high_ram_threshold"] == 90
+    assert captured_proactive_kw["briefing_times"] == ("09:00",)
+    assert "proactive:start" in events
+    assert "proactive:stop" in events
     assert "pill:start" in events
     assert "pill:close" in events
 
@@ -447,7 +511,20 @@ def test_main_no_pill_flag_skips_status_pill(
         def __init__(self, on_fire=None) -> None:
             pass
 
+        def list_timers(self) -> list[dict[str, object]]:
+            return []
+
         def shutdown(self) -> None:
+            pass
+
+    class FakeProactiveEngine:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
             pass
 
     class FailStatusPill:
@@ -479,6 +556,8 @@ def test_main_no_pill_flag_skips_status_pill(
     monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
     monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
     monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
+    monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
     monkeypatch.setattr(app_mod, "StatusPill", FailStatusPill)
     monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
     monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
