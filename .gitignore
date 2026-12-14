@@ -4,6 +4,8 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
+memory.db*
+memory.json
 config.toml
 .coverage
 *.egg-info/
@@ -11,3 +13,4 @@ dist/
 build/
 models/
 logs/
+backups/

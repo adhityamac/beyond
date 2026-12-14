@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
@@ -114,6 +115,9 @@ def _check_sqlite_path(label: str, path: Path) -> tuple[bool, str]:
                 return False, f"[FAIL] SQLite {label} not writable: {db_path}"
             conn = sqlite3.connect(str(db_path))
             try:
+                row = conn.execute("PRAGMA integrity_check").fetchone()
+                if not row or str(row[0]).lower() != "ok":
+                    return False, f"[FAIL] SQLite {label} integrity_check failed: {row}"
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute("ROLLBACK")
             finally:
@@ -145,10 +149,75 @@ def _check_optional_tts_vad(config: Any) -> list[str]:
     return lines
 
 
+def _check_ollama_gpu_and_env(
+    ps_fn: Callable[[], Any] | None = None,
+) -> tuple[bool, list[str]]:
+    lines: list[str] = []
+    ok = True
+    fn = ps_fn or ollama.ps
+    try:
+        ps = fn()
+        models = getattr(ps, "models", None)
+        if models is None and isinstance(ps, dict):
+            models = ps.get("models", [])
+        for m in list(models or []):
+            name = m.get("model") if isinstance(m, dict) else getattr(m, "model", "model")
+            size = int((m.get("size") if isinstance(m, dict) else getattr(m, "size", 0)) or 0)
+            vram = int((m.get("size_vram") if isinstance(m, dict) else getattr(m, "size_vram", 0)) or 0)
+            if size > 0 and vram < size:
+                ok = False
+                pct = int(round(100 * vram / size))
+                lines.append(
+                    f"[FAIL] {name} GPU split ({pct}% VRAM); fix: set num_ctx=8192 and restart Ollama"
+                )
+            elif size > 0:
+                lines.append(f"[PASS] {name} running 100% GPU ({vram / 1e9:.1f} GB VRAM)")
+    except Exception:
+        lines.append("[INFO] Ollama ps skipped (server idle or unreachable)")
+
+    fa = os.environ.get("OLLAMA_FLASH_ATTENTION", "")
+    kv = os.environ.get("OLLAMA_KV_CACHE_TYPE", "")
+    np_val = os.environ.get("OLLAMA_NUM_PARALLEL", "")
+    if fa == "1" and kv == "q8_0" and np_val == "1":
+        lines.append("[PASS] Ollama env (FLASH_ATTENTION=1, KV_CACHE=q8_0, NUM_PARALLEL=1)")
+    else:
+        lines.append(
+            "[WARN] Ollama env suboptimal; fix: set OLLAMA_FLASH_ATTENTION=1, OLLAMA_KV_CACHE_TYPE=q8_0, OLLAMA_NUM_PARALLEL=1"
+        )
+    return ok, lines
+
+
+def _check_git_hygiene(base_dir: Path | None) -> tuple[bool, str]:
+    if base_dir is None or not (Path(base_dir) / ".git").exists():
+        return True, "[INFO] Git hygiene skipped (not a git repository)"
+    sensitive = ("memory.db", "memory.json", "config.toml", "logs/", "backups/", "models/")
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(base_dir), "ls-files"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode != 0:
+            return True, "[INFO] Git hygiene check skipped"
+        bad = [
+            f for f in proc.stdout.splitlines()
+            if any(f == s or f.startswith(s) for s in sensitive)
+        ]
+        if bad:
+            return False, f"[FAIL] Tracked local data files: {', '.join(bad)}; fix: git rm --cached <file>"
+        return True, "[PASS] Git hygiene (no personal data files tracked)"
+    except Exception:
+        return True, "[INFO] Git hygiene check skipped"
+
+
 def run_doctor(
     config: Any,
     list_fn: Callable[[], Any] | None = None,
     devices_fn: Callable[[], Any] | None = None,
+    *,
+    quick: bool = False,
+    ps_fn: Callable[[], Any] | None = None,
 ) -> tuple[bool, str]:
     """Run Beyond self-diagnostics and return (all_ok, report_text)."""
     lines: list[str] = []
@@ -158,13 +227,18 @@ def run_doctor(
     lines.append(py_line)
     all_ok = all_ok and py_ok
 
-    ollama_ok, ollama_lines = _check_ollama(config, list_fn=list_fn)
-    lines.extend(ollama_lines)
-    all_ok = all_ok and ollama_ok
+    if not quick:
+        ollama_ok, ollama_lines = _check_ollama(config, list_fn=list_fn)
+        lines.extend(ollama_lines)
+        all_ok = all_ok and ollama_ok
 
-    audio_ok, audio_line = _check_audio_devices(devices_fn=devices_fn)
-    lines.append(audio_line)
-    all_ok = all_ok and audio_ok
+        gpu_ok, gpu_lines = _check_ollama_gpu_and_env(ps_fn=ps_fn)
+        lines.extend(gpu_lines)
+        all_ok = all_ok and gpu_ok
+
+        audio_ok, audio_line = _check_audio_devices(devices_fn=devices_fn)
+        lines.append(audio_line)
+        all_ok = all_ok and audio_ok
 
     db_checked = False
     for attr in ("memory_db_path", "knowledge_db_path"):
@@ -177,6 +251,10 @@ def run_doctor(
     if not db_checked:
         all_ok = False
         lines.append("[FAIL] No SQLite DB path configured")
+
+    git_ok, git_line = _check_git_hygiene(getattr(config, "base_dir", None))
+    lines.append(git_line)
+    all_ok = all_ok and git_ok
 
     lines.extend(_check_optional_tts_vad(config))
     return all_ok, "\n".join(lines)
