@@ -9,3 +9,5 @@ config.toml
 *.egg-info/
 dist/
 build/
+models/
+logs/
