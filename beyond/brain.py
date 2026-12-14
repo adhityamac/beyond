@@ -66,7 +66,12 @@ def pick_model(
 ) -> str:
     """Resolve an installed Ollama model, falling back to any Qwen 3.5 variant."""
     fn = list_fn or ollama.list
-    names = _extract_model_names(fn())
+    try:
+        names = _extract_model_names(fn())
+    except ConnectionError as exc:
+        raise SystemExit(
+            "Could not connect to Ollama. Make sure Ollama is running (try `ollama serve`)."
+        ) from exc
     want = configured_model.strip() or DEFAULT_MODEL
     if want in names or f"{want}:latest" in names:
         return want
