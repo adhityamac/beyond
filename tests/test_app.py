@@ -21,6 +21,7 @@ def _load_app_module():
     """Import beyond.app, stubbing missing sibling modules temporarily if needed."""
     stub_specs: dict[str, dict[str, object]] = {
         "beyond.config": {"load_config": lambda *a, **kw: None},
+        "beyond.knowledge": {"KnowledgeBase": object},
         "beyond.memory": {
             "MemoryStore": object,
             "make_memory_tools": lambda *a, **kw: (),
@@ -31,6 +32,7 @@ def _load_app_module():
         "beyond.proactive": {"ProactiveEngine": object},
         "beyond.timers": {"TimerManager": object},
         "beyond.tools": {},
+        "beyond.tools.knowledge_tools": {"make_knowledge_tools": lambda *a, **kw: ()},
         "beyond.tools.proactive_tools": {"make_proactive_tools": lambda *a, **kw: ()},
         "beyond.tools.registry": {"build_tool_registry": lambda *a, **kw: {}},
     }
@@ -85,10 +87,12 @@ def _fake_config(tmp_path: Path) -> SimpleNamespace:
         high_ram_threshold=90,
         briefing_times=("09:00",),
         allowed_search_dirs=(tmp_path,),
+        knowledge_dirs=(tmp_path,),
         apps={"notepad": "notepad"},
         base_dir=tmp_path,
         memory_json_path=tmp_path / "memory.json",
         memory_db_path=tmp_path / "memory.db",
+        knowledge_db_path=tmp_path / "beyond_knowledge.db",
     )
 
 
@@ -138,12 +142,28 @@ def test_main_text_mode_wires_subsystems_and_cleans_up(
     hotkeys: list[tuple[str, object]] = []
     think_calls: list[str] = []
 
+    saved_summaries: list[tuple[str, int]] = []
+    kb_init_kwargs: dict[str, object] = {}
+
     class FakeMemoryStore:
         def __init__(self, **kwargs: object) -> None:
             events.append("memory:init")
 
         def close(self) -> None:
             events.append("memory:close")
+
+    class FakeKnowledgeBase:
+        def __init__(self, **kwargs: object) -> None:
+            kb_init_kwargs.update(kwargs)
+            events.append("kb:init")
+
+        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+            saved_summaries.append((summary, turns_count))
+            events.append("kb:save_session_summary")
+            return 1
+
+        def close(self) -> None:
+            events.append("kb:close")
 
     class FakeSpeaker:
         def __init__(self, **kwargs: object) -> None:
@@ -205,6 +225,10 @@ def test_main_text_mode_wires_subsystems_and_cleans_up(
     monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
     monkeypatch.setattr(app_mod, "MemoryStore", FakeMemoryStore)
     monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ("mem_tool",))
+    monkeypatch.setattr(app_mod, "KnowledgeBase", FakeKnowledgeBase)
+    monkeypatch.setattr(
+        app_mod, "make_knowledge_tools", lambda kb, dirs: ("kb_tool",)
+    )
     monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
     monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
     monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
@@ -236,6 +260,7 @@ def test_main_text_mode_wires_subsystems_and_cleans_up(
     assert hotkeys and hotkeys[0][0] == "esc"
     assert events == [
         "memory:init",
+        "kb:init",
         "speaker:init",
         "timers:init",
         "proactive:init",
@@ -245,7 +270,16 @@ def test_main_text_mode_wires_subsystems_and_cleans_up(
         "timers:shutdown",
         "speaker:close",
         "memory:close",
+        "kb:save_session_summary",
+        "kb:close",
     ]
+    assert kb_init_kwargs == {
+        "db_path": cfg.knowledge_db_path,
+        "embed_model": cfg.embed_model,
+    }
+    assert len(saved_summaries) == 1
+    assert "user: hello beyond" in saved_summaries[0][0]
+    assert saved_summaries[0][1] == 1
 
 
 def test_main_voice_mode_and_timer_callback_cleanup_on_error(
@@ -256,12 +290,25 @@ def test_main_voice_mode_and_timer_callback_cleanup_on_error(
     spoken_msgs: list[str] = []
     captured_timer_cb: list[object] = []
 
+    kb_saved: list[str] = []
+
     class FakeMemoryStore:
         def __init__(self, **kwargs: object) -> None:
             pass
 
         def close(self) -> None:
             cleanup_order.append("memory")
+
+    class FakeKnowledgeBase:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+            kb_saved.append(summary)
+            return 1
+
+        def close(self) -> None:
+            cleanup_order.append("kb")
 
     class FakeSpeaker:
         def __init__(self, **kwargs: object) -> None:
@@ -325,6 +372,8 @@ def test_main_voice_mode_and_timer_callback_cleanup_on_error(
     monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
     monkeypatch.setattr(app_mod, "MemoryStore", FakeMemoryStore)
     monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
+    monkeypatch.setattr(app_mod, "KnowledgeBase", FakeKnowledgeBase)
+    monkeypatch.setattr(app_mod, "make_knowledge_tools", lambda kb, dirs: ())
     monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
     monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
     monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
@@ -339,7 +388,8 @@ def test_main_voice_mode_and_timer_callback_cleanup_on_error(
         app_mod.main([])
 
     assert FakeSpeechInput.loaded is True
-    assert cleanup_order == ["proactive", "timers", "speaker", "memory"]
+    assert kb_saved == []
+    assert cleanup_order == ["proactive", "timers", "speaker", "memory", "kb"]
 
     # Verify timer fire callback announces via speaker.say
     cb = captured_timer_cb[0]
@@ -365,6 +415,16 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
 
         def close(self) -> None:
             events.append("memory:close")
+
+    class FakeKnowledgeBase:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+            return 1
+
+        def close(self) -> None:
+            events.append("kb:close")
 
     class FakeSpeaker:
         def __init__(self, **kwargs: object) -> None:
@@ -444,6 +504,10 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
     monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
     monkeypatch.setattr(app_mod, "MemoryStore", FakeMemoryStore)
     monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
+    monkeypatch.setattr(app_mod, "KnowledgeBase", FakeKnowledgeBase)
+    monkeypatch.setattr(
+        app_mod, "make_knowledge_tools", lambda kb, dirs: ("search_notes",)
+    )
     monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
     monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
     monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
@@ -462,6 +526,7 @@ def test_main_voice_mode_wires_pill_routines_and_closes_pill(
     assert captured_tool_kw["routines"] == {"focus": {"volume": 35}}
     assert captured_tool_kw["vision_model"] == cfg.model
     assert captured_tool_kw["proactive_tools"] == ("set_dnd",)
+    assert captured_tool_kw["knowledge_tools"] == ("search_notes",)
     assert callable(captured_tool_kw["say_fn"])
     assert captured_brain_kw["on_state"] == pill.set_state
     assert captured_speech_kw["on_state"] == pill.set_state
@@ -487,6 +552,16 @@ def test_main_no_pill_flag_skips_status_pill(
     class FakeMemoryStore:
         def __init__(self, **kwargs: object) -> None:
             pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeKnowledgeBase:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+            return 1
 
         def close(self) -> None:
             pass
@@ -554,6 +629,8 @@ def test_main_no_pill_flag_skips_status_pill(
     monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
     monkeypatch.setattr(app_mod, "MemoryStore", FakeMemoryStore)
     monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
+    monkeypatch.setattr(app_mod, "KnowledgeBase", FakeKnowledgeBase)
+    monkeypatch.setattr(app_mod, "make_knowledge_tools", lambda kb, dirs: ())
     monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
     monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
     monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)

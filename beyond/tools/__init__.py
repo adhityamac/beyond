@@ -3,6 +3,7 @@
 from beyond.tools.apps import make_app_tools
 from beyond.tools.clipboard import clipboard_read, clipboard_write
 from beyond.tools.files_extra import make_file_extra_tools
+from beyond.tools.knowledge_tools import make_knowledge_tools
 from beyond.tools.proactive_tools import make_proactive_tools
 from beyond.tools.registry import build_tool_registry
 from beyond.tools.routines import make_routine_tools
@@ -33,6 +34,7 @@ __all__ = [
     "list_windows",
     "make_app_tools",
     "make_file_extra_tools",
+    "make_knowledge_tools",
     "make_proactive_tools",
     "make_routine_tools",
     "make_timer_tools",

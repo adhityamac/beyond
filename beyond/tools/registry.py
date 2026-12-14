@@ -36,6 +36,7 @@ def build_tool_registry(
     say_fn: Callable[[str], Any] | None = None,
     vision_model: str | None = None,
     proactive_tools: Sequence[Callable] = (),
+    knowledge_tools: Sequence[Callable] = (),
 ) -> dict[str, Callable]:
     """Assemble the complete tool dictionary keyed by function name.
 
@@ -52,6 +53,8 @@ def build_tool_registry(
             when ``vision_model`` is provided.
         proactive_tools: Optional sequence of proactive tool callables (e.g. set_dnd,
             watch_process, briefing_now).
+        knowledge_tools: Optional sequence of knowledge tool callables (e.g.
+            search_notes, index_knowledge, recall_conversations).
 
     Returns:
         Mapping of ``{tool_name: callable}`` suitable for Ollama tool calling.
@@ -73,6 +76,7 @@ def build_tool_registry(
         *timer_tools,
         *memory_tools,
         *proactive_tools,
+        *knowledge_tools,
     ]
     if vision_model:
         all_tools.extend(make_vision_tools(model=vision_model))

@@ -106,6 +106,9 @@ class BeyondConfig:
     allowed_search_dirs: tuple[Path, ...] = field(
         default_factory=lambda: _resolve_search_dirs(DEFAULT_SEARCH_DIRS)
     )
+    knowledge_dirs: tuple[Path, ...] = field(
+        default_factory=lambda: _resolve_search_dirs(DEFAULT_SEARCH_DIRS)
+    )
     apps: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_APPS))
     routines: dict[str, dict[str, Any]] = field(default_factory=dict)
     base_dir: Path = field(default_factory=_default_base_dir)
@@ -114,6 +117,9 @@ class BeyondConfig:
     )
     memory_db_path: Path = field(
         default_factory=lambda: _default_base_dir() / "memory.db"
+    )
+    knowledge_db_path: Path = field(
+        default_factory=lambda: _default_base_dir() / "beyond_knowledge.db"
     )
 
 
@@ -148,6 +154,7 @@ def load_config(
         base_dir=resolved_base,
         memory_json_path=resolved_base / "memory.json",
         memory_db_path=resolved_base / "memory.db",
+        knowledge_db_path=resolved_base / "beyond_knowledge.db",
     )
 
     # Apply TOML values over defaults.
@@ -204,11 +211,22 @@ def load_config(
         if not isinstance(raw_dirs, list):
             raise ValueError("allowed_search_dirs must be a list of strings")
         cfg.allowed_search_dirs = _resolve_search_dirs(raw_dirs)
+    if "knowledge_dirs" in toml_data:
+        raw_kdirs = toml_data["knowledge_dirs"]
+        if not isinstance(raw_kdirs, list):
+            raise ValueError("knowledge_dirs must be a list of strings")
+        cfg.knowledge_dirs = _resolve_search_dirs(raw_kdirs)
+    else:
+        cfg.knowledge_dirs = cfg.allowed_search_dirs
     if "memory_db" in toml_data:
         cfg.memory_db_path = _resolve_path(str(toml_data["memory_db"]), resolved_base)
     if "memory_json" in toml_data:
         cfg.memory_json_path = _resolve_path(
             str(toml_data["memory_json"]), resolved_base
+        )
+    if "knowledge_db" in toml_data:
+        cfg.knowledge_db_path = _resolve_path(
+            str(toml_data["knowledge_db"]), resolved_base
         )
 
     raw_apps = toml_data.get("apps")
@@ -300,6 +318,10 @@ def load_config(
     if "BEYOND_MEMORY_JSON" in env_map and env_map["BEYOND_MEMORY_JSON"].strip():
         cfg.memory_json_path = _resolve_path(
             env_map["BEYOND_MEMORY_JSON"].strip(), resolved_base
+        )
+    if "BEYOND_KNOWLEDGE_DB" in env_map and env_map["BEYOND_KNOWLEDGE_DB"].strip():
+        cfg.knowledge_db_path = _resolve_path(
+            env_map["BEYOND_KNOWLEDGE_DB"].strip(), resolved_base
         )
 
     return cfg

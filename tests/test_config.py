@@ -54,10 +54,12 @@ def test_load_config_defaults_without_file(tmp_path: Path, monkeypatch: pytest.M
         fake_home / "Documents",
         fake_home / "Downloads",
     )
+    assert cfg.knowledge_dirs == cfg.allowed_search_dirs
     assert cfg.apps == DEFAULT_APPS
     assert cfg.base_dir == tmp_path.resolve()
     assert cfg.memory_json_path == tmp_path.resolve() / "memory.json"
     assert cfg.memory_db_path == tmp_path.resolve() / "memory.db"
+    assert cfg.knowledge_db_path == tmp_path.resolve() / "beyond_knowledge.db"
 
 
 def test_load_config_from_example_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,6 +123,7 @@ Chrome = "chrome-beta"
     assert cfg.wake_enabled is False
     assert cfg.speech_rms == pytest.approx(0.045)
     assert cfg.allowed_search_dirs == (fake_home / "Projects", fake_home / "Music")
+    assert cfg.knowledge_dirs == cfg.allowed_search_dirs
     assert cfg.apps["chrome"] == "chrome-beta"
     assert cfg.apps["terminal"] == "wt"
     assert cfg.apps["notepad"] == "notepad"
@@ -162,6 +165,7 @@ briefing_times = ["08:30", " 17:45 "]
     )
     custom_db = tmp_path / "data" / "custom.db"
     custom_json = tmp_path / "data" / "custom.json"
+    custom_kb_db = tmp_path / "data" / "custom_kb.db"
     env = {
         "BEYOND_NAME": "Nova",
         "BEYOND_MODEL": "custom-qwen",
@@ -183,6 +187,7 @@ briefing_times = ["08:30", " 17:45 "]
         "BEYOND_HIGH_RAM_THRESHOLD": "95",
         "BEYOND_MEMORY_DB": str(custom_db),
         "BEYOND_MEMORY_JSON": str(custom_json),
+        "BEYOND_KNOWLEDGE_DB": str(custom_kb_db),
     }
 
     cfg = load_config(base_dir=tmp_path, env=env)
@@ -209,6 +214,7 @@ briefing_times = ["08:30", " 17:45 "]
     assert cfg.briefing_times == ("08:30", "17:45")
     assert cfg.memory_db_path == custom_db
     assert cfg.memory_json_path == custom_json
+    assert cfg.knowledge_db_path == custom_kb_db
 
 
 def test_empty_beyond_model_env_does_not_mark_explicit(tmp_path: Path) -> None:
@@ -275,4 +281,22 @@ def test_invalid_routines_table_raises_value_error(tmp_path: Path) -> None:
 def test_invalid_briefing_times_raises_value_error(tmp_path: Path) -> None:
     (tmp_path / "config.toml").write_text('briefing_times = "09:00"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="briefing_times"):
+        load_config(base_dir=tmp_path, env={})
+
+
+def test_knowledge_dirs_toml_override_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    (tmp_path / "config.toml").write_text(
+        'allowed_search_dirs = ["Desktop"]\nknowledge_dirs = ["Notes", "Research"]\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(base_dir=tmp_path, env={})
+    assert cfg.allowed_search_dirs == (fake_home / "Desktop",)
+    assert cfg.knowledge_dirs == (fake_home / "Notes", fake_home / "Research")
+
+    (tmp_path / "config.toml").write_text('knowledge_dirs = "Notes"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="knowledge_dirs"):
         load_config(base_dir=tmp_path, env={})

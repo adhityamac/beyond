@@ -14,9 +14,11 @@ import sounddevice as sd
 
 from beyond.brain import BeyondBrain, detect_capabilities, pick_model
 from beyond.config import load_config
+from beyond.knowledge import KnowledgeBase
 from beyond.memory import MemoryStore, make_memory_tools
 from beyond.proactive import ProactiveEngine
 from beyond.timers import TimerManager
+from beyond.tools.knowledge_tools import make_knowledge_tools
 from beyond.tools.proactive_tools import make_proactive_tools
 from beyond.tools.registry import build_tool_registry
 from beyond.voice_in import SpeechInput
@@ -41,6 +43,24 @@ def _compatible_kwargs(target: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
         return kwargs
     accepted = {p.name for p in params}
     return {k: v for k, v in kwargs.items() if k in accepted}
+
+
+def _summarize_history(history: list[dict[str, Any]], max_chars: int = 1000) -> str:
+    """Build a concise single-string summary of conversation turns."""
+    parts: list[str] = []
+    for msg in history:
+        role = str(msg.get("role", "")).strip()
+        content = str(msg.get("content", "")).strip()
+        if not content or role not in {"user", "assistant"}:
+            continue
+        snippet = " ".join(content.split())
+        if len(snippet) > 160:
+            snippet = snippet[:157] + "..."
+        parts.append(f"{role}: {snippet}")
+    joined = " | ".join(parts)
+    if len(joined) > max_chars:
+        return joined[: max_chars - 3] + "..."
+    return joined
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -109,10 +129,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"(could not preload model: {exc})")
 
     memory: Any = None
+    kb: Any = None
     speaker: Any = None
     timer_manager: Any = None
     pill: Any = None
     proactive_engine: Any = None
+    history: list[dict[str, Any]] = []
 
     try:
         memory = MemoryStore(
@@ -120,6 +142,10 @@ def main(argv: list[str] | None = None) -> int:
             legacy_json_path=config.memory_json_path,
             embed_model=config.embed_model,
             dedup_threshold=config.memory_dedup_threshold,
+        )
+        kb = KnowledgeBase(
+            db_path=config.knowledge_db_path,
+            embed_model=config.embed_model,
         )
         speaker = Speaker(
             voice=config.voice,
@@ -175,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
                 "say_fn": speaker.say,
                 "vision_model": config.model,
                 "proactive_tools": make_proactive_tools(proactive_engine),
+                "knowledge_tools": make_knowledge_tools(kb, config.knowledge_dirs),
             },
         )
         tools = build_tool_registry(**tool_kwargs)
@@ -209,7 +236,6 @@ def main(argv: list[str] | None = None) -> int:
             speech_input = SpeechInput(**speech_kwargs)
             speech_input.load_models()
 
-        history: list[dict[str, Any]] = []
         speaker.say(f"{config.name} online. What do you need?")
         speaker.wait_idle()
         if args.text:
@@ -248,5 +274,18 @@ def main(argv: list[str] | None = None) -> int:
             speaker.close()
         if memory is not None:
             memory.close()
+        if kb is not None:
+            try:
+                if history:
+                    summary = _summarize_history(history)
+                    if summary:
+                        turns_count = sum(
+                            1 for m in history if m.get("role") == "user"
+                        )
+                        kb.save_session_summary(summary, turns_count=turns_count)
+            except Exception:
+                pass
+            finally:
+                kb.close()
 
     return 0

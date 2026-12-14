@@ -413,3 +413,30 @@ def test_build_tool_registry_accepts_proactive_tools(tmp_path: Path) -> None:
         assert registry["watch_process"] is watch_process
     finally:
         manager.shutdown()
+
+
+def test_build_tool_registry_accepts_knowledge_tools(tmp_path: Path) -> None:
+    from beyond import tools as tools_pkg
+
+    assert callable(tools_pkg.make_knowledge_tools)
+
+    def search_notes(query: str, limit: int = 5) -> str:
+        """Search notes."""
+        return query
+
+    def recall_conversations(query: str) -> str:
+        """Recall conversations."""
+        return query
+
+    manager = TimerManager()
+    try:
+        registry = build_tool_registry(
+            apps={"notepad": "notepad"},
+            allowed_dirs=[tmp_path],
+            timer_manager=manager,
+            knowledge_tools=[search_notes, recall_conversations],
+        )
+        assert registry["search_notes"] is search_notes
+        assert registry["recall_conversations"] is recall_conversations
+    finally:
+        manager.shutdown()
