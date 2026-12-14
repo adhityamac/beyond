@@ -9,6 +9,8 @@ from typing import Any
 
 import ollama
 
+from beyond.router import select_tools
+
 
 def open_app(app_name: str) -> str:
     """Open a desktop application by name (mock)."""
@@ -25,19 +27,19 @@ def set_timer(seconds: int) -> str:
     return f"mock: timer {seconds}s"
 
 
-def remember_fact(fact: str) -> str:
+def remember(fact: str) -> str:
     """Remember a user fact or preference in long-term memory (mock)."""
     return f"mock: remembered {fact}"
 
 
-MOCK_TOOLS = [open_app, system_status, set_timer, remember_fact]
+MOCK_TOOL_MAP = {fn.__name__: fn for fn in (open_app, system_status, set_timer, remember)}
 
 CASES: list[tuple[str, str | None]] = [
     ("open notepad", "open_app"),
     ("check system status", "system_status"),
     ("set timer 10 seconds", "set_timer"),
     ("what is 2 plus 2", None),
-    ("remember my favorite color is blue", "remember_fact"),
+    ("remember my favorite color is blue", "remember"),
 ]
 
 
@@ -48,13 +50,16 @@ def _bench_prompt(model: str, prompt: str, expected: str | None) -> dict[str, An
     eval_count = 0
     eval_duration_ns = 0
 
-    stream = ollama.chat(
-        model=model,
-        messages=[{"role": "user", "content": prompt}],
-        tools=MOCK_TOOLS,
-        think=False,
-        stream=True,
-    )
+    routed = select_tools(prompt, MOCK_TOOL_MAP)
+    chat_kw: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "think": False,
+        "stream": True,
+    }
+    if routed:
+        chat_kw["tools"] = routed
+    stream = ollama.chat(**chat_kw)
     for chunk in stream:
         msg = chunk.message
         if ttft_ms is None and (msg.content or msg.tool_calls):

@@ -38,6 +38,9 @@ def test_select_tools_caps_at_six_and_routes_by_intent() -> None:
     assert len(routed_timer) <= 6
     assert any(fn() == "set_timer" for fn in routed_timer)
 
+    assert select_tools("what is 2 plus 2", tools) == []
+    assert select_tools("how are you doing today?", tools) == []
+
 
 def test_confirmation_helpers() -> None:
     assert is_yes_confirmation("Yes.") is True

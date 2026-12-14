@@ -1,56 +1,55 @@
 {
   "model": "qwen35-abl-32k",
-  "ttft_ms": 7060.7,
-  "tok_s": 10.0,
+  "ttft_ms": 518.8,
+  "tok_s": 59.3,
   "tool_score": 5,
   "tool_total": 5,
-  "size_bytes": 3728987911,
-  "size_vram_bytes": 0,
-  "gpu_pct": 0.0,
-  "gpu_100_pct": false,
-  "pytest_passed": true,
-  "pytest_count": 339,
-  "pytest_seconds": 4.51,
+  "size_bytes": 3725863155,
+  "size_vram_bytes": 3725863155,
+  "gpu_pct": 100.0,
+  "gpu_100_pct": true,
   "results": [
     {
       "prompt": "open notepad",
       "expected_tool": "open_app",
       "actual_tool": "open_app",
       "correct": true,
-      "ttft_ms": 7499.0,
-      "tok_s": 10.6
+      "ttft_ms": 790.2,
+      "tok_s": 57.9
     },
     {
       "prompt": "check system status",
       "expected_tool": "system_status",
       "actual_tool": "system_status",
       "correct": true,
-      "ttft_ms": 6246.5,
-      "tok_s": 10.6
+      "ttft_ms": 393.7,
+      "tok_s": 60.6
     },
     {
       "prompt": "set timer 10 seconds",
       "expected_tool": "set_timer",
       "actual_tool": "set_timer",
       "correct": true,
-      "ttft_ms": 7529.1,
-      "tok_s": 10.5
+      "ttft_ms": 606.0,
+      "tok_s": 59.5
     },
     {
       "prompt": "what is 2 plus 2",
       "expected_tool": null,
       "actual_tool": null,
       "correct": true,
-      "ttft_ms": 5150.2,
-      "tok_s": 10.2
+      "ttft_ms": 92.1,
+      "tok_s": 59.4
     },
     {
       "prompt": "remember my favorite color is blue",
-      "expected_tool": "remember_fact",
-      "actual_tool": "remember_fact",
+      "expected_tool": "remember",
+      "actual_tool": "remember",
       "correct": true,
-      "ttft_ms": 8878.8,
-      "tok_s": 8.3
+      "ttft_ms": 712.2,
+      "tok_s": 59.0
     }
-  ]
+  ],
+  "pytest_passed": true,
+  "pytest_count": 348
 }

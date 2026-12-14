@@ -50,26 +50,14 @@ _GROUP_RULES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     ),
 )
 
-_FALLBACK_ORDER: tuple[str, ...] = (
-    "open_app",
-    "search_web",
-    "set_timer",
-    "system_status",
-    "remember",
-    "recall",
-)
-
-
 def select_tools(
     user_text: str,
     tools: Mapping[str, Callable[..., object]],
     max_tools: int = MAX_ROUTED_TOOLS,
 ) -> list[Callable[..., object]]:
-    """Select at most ``max_tools`` relevant tools for ``user_text``."""
+    """Select at most ``max_tools`` relevant tools for ``user_text``, or ``[]`` for pure chat."""
     if not tools or max_tools <= 0:
         return []
-    if len(tools) <= max_tools:
-        return list(tools.values())
 
     selected: list[Callable[..., object]] = []
     seen: set[str] = set()
@@ -89,13 +77,4 @@ def select_tools(
                 if len(selected) >= max_tools:
                     return selected
 
-    for name in _FALLBACK_ORDER:
-        _add(name)
-        if len(selected) >= max_tools:
-            return selected
-
-    for name in tools:
-        _add(name)
-        if len(selected) >= max_tools:
-            break
     return selected
