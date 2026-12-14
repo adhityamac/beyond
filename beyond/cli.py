@@ -11,6 +11,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import ollama
+
 from beyond import config
 from beyond.setup_ops import run_setup
 

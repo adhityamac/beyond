@@ -733,4 +733,3 @@ def test_speaker_uses_injected_tts_backends_in_order() -> None:
     assert len(played) == 1
     assert np.array_equal(played[0][0], np.array([7, 8], dtype=np.int16))
     assert played[0][1] == 22050
->>>>>>> b2c104f (Candidate 4: wire voice I/O through ports.TTS and ports.STT seams)
