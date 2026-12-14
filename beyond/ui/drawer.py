@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from beyond.ui.confirm_card import ConfirmationCard
 from beyond.ui.jobs_tab import JobsUndoTab
+from beyond.ui.settings_tab import SettingsExtensionsTab
 from beyond.ui.theme import HUD_BORDER, HUD_BOT_BUBBLE, HUD_MUTED, HUD_USER_BUBBLE
 
 
@@ -102,6 +104,8 @@ class TranscriptDrawer(QWidget):
 
         self.jobs_tab = JobsUndoTab(self._tabs)
         self._tabs.addTab(self.jobs_tab, "Jobs & Undo")
+        self.settings_tab = SettingsExtensionsTab(self._tabs)
+        self._tabs.addTab(self.settings_tab, "Settings")
         self._tabs.currentChanged.connect(self._on_tab_changed)
 
     def configure_sources(
@@ -111,13 +115,24 @@ class TranscriptDrawer(QWidget):
         audit_logger: Any = None,
         backup_dir: Path | None = None,
         search_root: Path | None = None,
+        config: Any = None,
+        config_path: Path | None = None,
+        plugins_dir: Path | None = None,
+        on_settings_saved: Callable[[Any], None] | None = None,
     ) -> None:
-        """Bind backing stores to the Jobs & Undo inspector tab."""
+        """Bind backing stores to the Jobs & Undo and Settings tabs."""
         self.jobs_tab.set_sources(
             job_manager=job_manager,
             audit_logger=audit_logger,
             backup_dir=backup_dir,
             search_root=search_root,
+        )
+        self.settings_tab.set_sources(
+            config=config,
+            config_path=config_path,
+            plugins_dir=plugins_dir,
+            backup_dir=backup_dir,
+            on_saved=on_settings_saved,
         )
 
     def is_muted(self) -> bool:
@@ -208,5 +223,8 @@ class TranscriptDrawer(QWidget):
         self.mute_toggled.emit(self._muted)
 
     def _on_tab_changed(self, index: int) -> None:
-        if self._tabs.widget(index) is self.jobs_tab:
+        widget = self._tabs.widget(index)
+        if widget is self.jobs_tab:
             self.jobs_tab.refresh()
+        elif widget is self.settings_tab:
+            self.settings_tab.refresh()

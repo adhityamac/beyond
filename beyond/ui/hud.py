@@ -32,6 +32,10 @@ class BeyondHud:
         audit_logger: Any = None,
         backup_dir: Path | None = None,
         search_root: Path | None = None,
+        config: Any = None,
+        config_path: Path | None = None,
+        plugins_dir: Path | None = None,
+        on_settings_saved: Callable[[Any], None] | None = None,
     ) -> None:
         self._on_interrupt = on_interrupt
         self._on_text = on_text
@@ -44,6 +48,10 @@ class BeyondHud:
         self._audit_logger = audit_logger
         self._backup_dir = Path(backup_dir) if backup_dir is not None else None
         self._search_root = Path(search_root) if search_root is not None else None
+        self._config = config
+        self._config_path = Path(config_path) if config_path is not None else None
+        self._plugins_dir = Path(plugins_dir) if plugins_dir is not None else None
+        self._on_settings_saved = on_settings_saved
 
         self._lock = threading.Lock()
         self._state = "idle"
@@ -83,6 +91,10 @@ class BeyondHud:
                 audit_logger=self._audit_logger,
                 backup_dir=self._backup_dir,
                 search_root=self._search_root,
+                config=self._config,
+                config_path=self._config_path,
+                plugins_dir=self._plugins_dir,
+                on_settings_saved=self._on_settings_saved,
             )
             self._widget.drawer.set_muted(self._muted)
 
@@ -149,6 +161,10 @@ class BeyondHud:
         audit_logger: Any = None,
         backup_dir: Path | None = None,
         search_root: Path | None = None,
+        config: Any = None,
+        config_path: Path | None = None,
+        plugins_dir: Path | None = None,
+        on_settings_saved: Callable[[Any], None] | None = None,
     ) -> None:
         if job_manager is not None:
             self._job_manager = job_manager
@@ -158,12 +174,24 @@ class BeyondHud:
             self._backup_dir = Path(backup_dir)
         if search_root is not None:
             self._search_root = Path(search_root)
+        if config is not None:
+            self._config = config
+        if config_path is not None:
+            self._config_path = Path(config_path)
+        if plugins_dir is not None:
+            self._plugins_dir = Path(plugins_dir)
+        if on_settings_saved is not None:
+            self._on_settings_saved = on_settings_saved
         if self._widget is not None:
             self._widget.drawer.configure_sources(
                 job_manager=self._job_manager,
                 audit_logger=self._audit_logger,
                 backup_dir=self._backup_dir,
                 search_root=self._search_root,
+                config=self._config,
+                config_path=self._config_path,
+                plugins_dir=self._plugins_dir,
+                on_settings_saved=self._on_settings_saved,
             )
 
     def set_state(self, state: str) -> None:

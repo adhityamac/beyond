@@ -185,6 +185,7 @@ def start_pill_or_hud(
             Path(base_dir) / "config.toml" if base_dir is not None else None
         )
         bak_dir = Path(base_dir) / "backups" if base_dir is not None else None
+        plugins_dir = Path(base_dir) / "plugins" if base_dir is not None else None
         hud_kwargs = compatible_kwargs(
             beyond_hud_cls,
             {
@@ -198,6 +199,7 @@ def start_pill_or_hud(
                 "config": config,
                 "config_path": cfg_path,
                 "backup_dir": bak_dir,
+                "plugins_dir": plugins_dir,
                 "search_root": base_dir,
             },
         )

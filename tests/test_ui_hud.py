@@ -286,7 +286,7 @@ def test_partial_stt_preview_updates_in_place_and_finalizes() -> None:
         _pump_events()
         assert drawer._feed_layout.count() == before + 1
         assert drawer._active_user_label is None
-        assert drawer._tabs.count() >= 2
+        assert drawer._tabs.count() == 3
     finally:
         hud.close()
         _pump_events()
