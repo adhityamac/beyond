@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -24,6 +24,18 @@ _UNTRUSTED_TAINT_SOURCES = frozenset(
 )
 _VALID_TIERS = frozenset({0, 1, 2})
 _ALWAYS_CONFIRM_TOOLS = frozenset({"delete_file", "close_window"})
+ALLOWED_PLUGIN_PERMISSIONS = frozenset(
+    {
+        "web",
+        "files_read",
+        "files_write",
+        "memory",
+        "apps",
+        "comms",
+        "calendar",
+        "email",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +93,62 @@ def resolve_effective_tier(
     return tier
 
 
+def _parse_permission_list(
+    perms: str | Collection[str],
+    label: str,
+) -> tuple[tuple[str, ...] | None, str]:
+    """Validate and normalize permission names into a tuple, failing closed."""
+    if isinstance(perms, str):
+        stripped = perms.strip()
+        if not stripped:
+            return None, f"Invalid empty {label} permission."
+        return (stripped,), ""
+    if isinstance(perms, (bytes, bytearray, Mapping)) or not isinstance(perms, Collection):
+        return None, f"Invalid {label} permissions."
+    normalized: list[str] = []
+    for item in perms:
+        if not isinstance(item, str) or not item.strip():
+            return None, f"Invalid {label} permission entry."
+        normalized.append(item.strip())
+    return tuple(normalized), ""
+
+
+def check_plugin_permissions(
+    required_permissions: str | Collection[str] | None,
+    granted_permissions: Collection[str] | None,
+) -> tuple[bool, str]:
+    """Verify that all required plugin permissions are declared in ``granted_permissions``."""
+    if required_permissions is None:
+        return True, ""
+
+    req_tuple, req_err = _parse_permission_list(required_permissions, "required plugin")
+    if req_tuple is None:
+        return False, req_err
+    if not req_tuple:
+        return True, ""
+
+    if granted_permissions is None:
+        return (
+            False,
+            f"Plugin permissions not provided; missing {', '.join(sorted(set(req_tuple)))}.",
+        )
+
+    granted_tuple, granted_err = _parse_permission_list(granted_permissions, "granted plugin")
+    if granted_tuple is None:
+        return False, granted_err
+
+    unknown = sorted({p for p in req_tuple if p not in ALLOWED_PLUGIN_PERMISSIONS})
+    if unknown:
+        return False, f"Unknown plugin permission(s): {', '.join(unknown)}."
+
+    granted_set = set(granted_tuple)
+    missing = sorted({p for p in req_tuple if p not in granted_set})
+    if missing:
+        return False, f"Plugin lacks required permission(s): {', '.join(missing)}."
+
+    return True, ""
+
+
 def decide(
     tool_name: str,
     tier: int,
@@ -88,6 +156,8 @@ def decide(
     args: Mapping[str, Any] | None = None,
     taint: TaintSource | bool = TaintSource.NONE,
     confirmed: bool = False,
+    plugin_permissions: Collection[str] | None = None,
+    required_permissions: str | Collection[str] | None = None,
 ) -> PolicyDecision:
     """Evaluate whether a tool call is allowed under Beyond's tier and taint policy.
 
@@ -127,6 +197,23 @@ def decide(
         )
 
     eff_tier = resolve_effective_tier(tool_name, tier, clean_args)
+
+    eff_required: str | Collection[str] | None = required_permissions
+    if eff_required is None and plugin_permissions is not None:
+        clean_group = group.strip()
+        if clean_group in ALLOWED_PLUGIN_PERMISSIONS:
+            eff_required = (clean_group,)
+
+    if eff_required is not None:
+        perm_ok, perm_reason = check_plugin_permissions(eff_required, plugin_permissions)
+        if not perm_ok:
+            return PolicyDecision(
+                allowed=False,
+                require_confirm=False,
+                tier=eff_tier,
+                reason=perm_reason,
+                tainted=tainted,
+            )
 
     if eff_tier == 0:
         return PolicyDecision(
