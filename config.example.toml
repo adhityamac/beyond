@@ -18,9 +18,14 @@ pill_enabled = true                   # Show floating status pill overlay
 # Speech synthesis and recognition
 voice = "en-GB-RyanNeural"            # edge-tts voice (e.g., en-US-GuyNeural, en-GB-SoniaNeural)
 tts_rate = "+5%"                      # Speech rate adjustment for edge-tts
+tts_engine = "auto"                   # TTS backend: "auto", "local", "edge", or "sapi"
+# local_tts_model = "models/kokoro-v1.0.onnx"  # Optional local Kokoro ONNX model path
+# local_tts_voices = "models/voices-v1.0.bin"  # Optional local Kokoro voices path
 stt_size = "small.en"                 # faster-whisper model size
 sample_rate = 16000                   # Audio capture sample rate (Hz)
 speech_rms = 0.0                      # Mic loudness threshold; 0.0 = auto-calibrate on startup
+# vad_model_path = "models/silero_vad.onnx"    # Optional Silero VAD ONNX model path
+vad_threshold = 0.5                   # Silero VAD speech probability threshold (0.0 - 1.0)
 
 # Long-term memory settings
 top_k_memories = 6                    # Number of semantic memories retrieved per turn

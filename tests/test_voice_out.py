@@ -6,15 +6,18 @@ import asyncio
 import base64
 import io
 import subprocess
+import sys
 import threading
+import types
 import wave
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from beyond import voice_out
-from beyond.voice_out import Speaker, synthesize_sapi
+from beyond.voice_out import Speaker, synthesize_local_neural, synthesize_sapi
 
 
 def _make_wav_bytes(
@@ -319,3 +322,232 @@ def test_speaker_midflight_edge_tts_interrupt_does_not_fallback_to_sapi(
     assert not speaker._synth_thread.is_alive()
     assert not speaker._play_thread.is_alive()
     assert not speaker._loop_thread.is_alive()
+
+
+def test_synthesize_local_neural_unavailable_and_missing_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = tmp_path / "kokoro.onnx"
+    model.write_bytes(b"fake-model")
+    voices = tmp_path / "voices.bin"
+    voices.write_bytes(b"fake-voices")
+
+    # Empty / URL-only text returns None
+    assert synthesize_local_neural("  https://example.com ", model_path=model) is None
+    # Missing model_path or non-existent model file returns None
+    assert synthesize_local_neural("hello", model_path=None) is None
+    assert synthesize_local_neural("hello", model_path=tmp_path / "missing.onnx") is None
+    # Non-existent voices_path returns None
+    assert (
+        synthesize_local_neural(
+            "hello",
+            model_path=model,
+            voices_path=tmp_path / "missing_voices.bin",
+        )
+        is None
+    )
+
+    # Neither kokoro_onnx nor piper installed -> None gracefully
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", None)
+    monkeypatch.setitem(sys.modules, "piper", None)
+    monkeypatch.setitem(sys.modules, "piper.voice", None)
+    assert synthesize_local_neural("hello", model_path=model, voices_path=voices) is None
+
+
+def test_synthesize_local_neural_kokoro_and_piper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = tmp_path / "kokoro.onnx"
+    model.write_bytes(b"fake-model")
+    voices = tmp_path / "voices.bin"
+    voices.write_bytes(b"fake-voices")
+
+    captured: dict[str, object] = {}
+
+    class FakeKokoro:
+        def __init__(self, m_path: str, v_path: str | None = None) -> None:
+            captured["init"] = (m_path, v_path)
+
+        def create(self, text: str, voice: str = "af_heart", speed: float = 1.0):
+            captured["create"] = (text, voice, speed)
+            return np.array([-1.5, 0.0, 0.5, 1.5], dtype=np.float32), 24000
+
+    fake_kokoro_mod = types.ModuleType("kokoro_onnx")
+    fake_kokoro_mod.Kokoro = FakeKokoro  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", fake_kokoro_mod)
+
+    res = synthesize_local_neural(
+        "Hello **world**!",
+        model_path=model,
+        voices_path=voices,
+        voice="af_bella",
+        speed=1.1,
+    )
+    assert res is not None
+    arr, sr = res
+    assert sr == 24000
+    assert arr.dtype == np.int16
+    assert np.array_equal(arr, np.array([-32767, 0, 16383, 32767], dtype=np.int16))
+    assert captured["init"] == (str(model), str(voices))
+    assert captured["create"] == ("Hello world!", "af_bella", 1.1)
+
+    # Now disable kokoro_onnx and test piper fallback
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", None)
+    piper_pcm = np.array([100, -200, 300], dtype=np.int16)
+
+    class FakePiperVoice:
+        config = SimpleNamespace(sample_rate=22050)
+
+        @classmethod
+        def load(cls, m_path: str, config_path: str | None = None):
+            captured["piper_load"] = (m_path, config_path)
+            return cls()
+
+        def synthesize_stream_raw(self, text: str):
+            captured["piper_text"] = text
+            yield piper_pcm[:2].tobytes()
+            yield piper_pcm[2:].tobytes()
+
+    fake_piper_pkg = types.ModuleType("piper")
+    fake_piper_voice = types.ModuleType("piper.voice")
+    fake_piper_voice.PiperVoice = FakePiperVoice  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "piper", fake_piper_pkg)
+    monkeypatch.setitem(sys.modules, "piper.voice", fake_piper_voice)
+
+    piper_res = synthesize_local_neural("Piper test", model_path=model)
+    assert piper_res is not None
+    p_arr, p_sr = piper_res
+    assert p_sr == 22050
+    assert p_arr.dtype == np.int16
+    assert np.array_equal(p_arr, piper_pcm)
+    assert captured["piper_load"] == (str(model), None)
+    assert captured["piper_text"] == "Piper test"
+
+
+def test_speaker_validates_tts_engine() -> None:
+    with pytest.raises(ValueError, match="Invalid tts_engine"):
+        Speaker(tts_engine="invalid", play_fn=lambda a, sr: None, stop_fn=lambda: None)
+
+
+def test_speaker_tts_engine_modes_and_fallbacks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = tmp_path / "kokoro.onnx"
+    model.write_bytes(b"m")
+    voices = tmp_path / "voices.bin"
+    voices.write_bytes(b"v")
+
+    local_audio = (np.array([11, 22], dtype=np.int16), 24000)
+    edge_pcm = np.array([33, 44], dtype=np.int16)
+    sapi_audio = (np.array([55, 66], dtype=np.int16), 16000)
+
+    def _run_case(
+        *,
+        tts_engine: str,
+        local_model: Path | None,
+        local_result,
+        edge_succeeds: bool,
+    ) -> tuple[list[str], list[tuple[np.ndarray, int]]]:
+        calls: list[str] = []
+        played: list[tuple[np.ndarray, int]] = []
+
+        def fake_local(text: str, model_path=None, voices_path=None, **kwargs):
+            calls.append("local")
+            return local_result
+
+        class FakeCommunicate:
+            def __init__(self, text: str, voice: str, rate: str = "+0%") -> None:
+                pass
+
+            async def stream(self):
+                calls.append("edge")
+                if not edge_succeeds:
+                    raise RuntimeError("edge offline")
+                yield {"type": "audio", "data": b"mp3"}
+
+        def fake_decode(data: bytes, output_format, nchannels: int, sample_rate: int):
+            return SimpleNamespace(samples=edge_pcm.tobytes(), sample_rate=24000)
+
+        def fake_sapi(text: str):
+            calls.append("sapi")
+            return sapi_audio
+
+        monkeypatch.setattr(voice_out, "synthesize_local_neural", fake_local)
+        monkeypatch.setattr(voice_out.edge_tts, "Communicate", FakeCommunicate)
+        monkeypatch.setattr(voice_out.miniaudio, "decode", fake_decode)
+        monkeypatch.setattr(voice_out, "synthesize_sapi", fake_sapi)
+
+        with Speaker(
+            tts_engine=tts_engine,
+            local_tts_model=local_model,
+            local_tts_voices=voices if local_model else None,
+            play_fn=lambda a, sr: played.append((a, sr)),
+            stop_fn=lambda: None,
+        ) as speaker:
+            speaker.say("test phrase")
+            assert speaker.wait_idle(timeout=3.0)
+
+        return calls, played
+
+    # 1. "auto" with local model configured and succeeding -> local only
+    calls, played = _run_case(
+        tts_engine="auto", local_model=model, local_result=local_audio, edge_succeeds=True
+    )
+    assert calls == ["local"]
+    assert np.array_equal(played[0][0], local_audio[0])
+
+    # 2. "auto" with local model returning None -> falls back to edge, then sapi if edge fails
+    calls, played = _run_case(
+        tts_engine="auto", local_model=model, local_result=None, edge_succeeds=True
+    )
+    assert calls == ["local", "edge"]
+    assert np.array_equal(played[0][0], edge_pcm)
+
+    calls, played = _run_case(
+        tts_engine="auto", local_model=model, local_result=None, edge_succeeds=False
+    )
+    assert calls == ["local", "edge", "sapi"]
+    assert np.array_equal(played[0][0], sapi_audio[0])
+
+    # 3. "auto" without local model -> skips local, tries edge -> sapi
+    calls, played = _run_case(
+        tts_engine="auto", local_model=None, local_result=local_audio, edge_succeeds=True
+    )
+    assert calls == ["edge"]
+    assert np.array_equal(played[0][0], edge_pcm)
+
+    # 4. "local" -> local -> sapi (never calls edge)
+    calls, played = _run_case(
+        tts_engine="local", local_model=model, local_result=local_audio, edge_succeeds=True
+    )
+    assert calls == ["local"]
+    assert np.array_equal(played[0][0], local_audio[0])
+
+    calls, played = _run_case(
+        tts_engine="local", local_model=model, local_result=None, edge_succeeds=True
+    )
+    assert calls == ["local", "sapi"]
+    assert np.array_equal(played[0][0], sapi_audio[0])
+
+    # 5. "edge" -> skips local even if model configured, tries edge -> sapi
+    calls, played = _run_case(
+        tts_engine="edge", local_model=model, local_result=local_audio, edge_succeeds=True
+    )
+    assert calls == ["edge"]
+    assert np.array_equal(played[0][0], edge_pcm)
+
+    calls, played = _run_case(
+        tts_engine="edge", local_model=model, local_result=local_audio, edge_succeeds=False
+    )
+    assert calls == ["edge", "sapi"]
+    assert np.array_equal(played[0][0], sapi_audio[0])
+
+    # 6. "sapi" -> sapi only
+    calls, played = _run_case(
+        tts_engine="sapi", local_model=model, local_result=local_audio, edge_succeeds=True
+    )
+    assert calls == ["sapi"]
+    assert np.array_equal(played[0][0], sapi_audio[0])

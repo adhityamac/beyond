@@ -42,9 +42,14 @@ def test_load_config_defaults_without_file(tmp_path: Path, monkeypatch: pytest.M
     assert cfg.mcp_servers == {}
     assert cfg.voice == "en-GB-RyanNeural"
     assert cfg.tts_rate == "+5%"
+    assert cfg.tts_engine == "auto"
+    assert cfg.local_tts_model is None
+    assert cfg.local_tts_voices is None
     assert cfg.stt_size == "small.en"
     assert cfg.sample_rate == 16000
     assert cfg.speech_rms is None
+    assert cfg.vad_model_path is None
+    assert cfg.vad_threshold == pytest.approx(0.5)
     assert cfg.top_k_memories == 6
     assert cfg.memory_dedup_threshold == pytest.approx(0.90)
     assert cfg.low_battery_threshold == 20
@@ -80,6 +85,11 @@ def test_load_config_from_example_toml(tmp_path: Path, monkeypatch: pytest.Monke
     assert cfg.high_ram_threshold == 90
     assert cfg.briefing_times == ()
     assert cfg.speech_rms is None
+    assert cfg.tts_engine == "auto"
+    assert cfg.local_tts_model is None
+    assert cfg.local_tts_voices is None
+    assert cfg.vad_model_path is None
+    assert cfg.vad_threshold == pytest.approx(0.5)
     assert set(cfg.apps) == {
         "notepad",
         "calculator",
@@ -340,3 +350,65 @@ enabled = false
     )
     with pytest.raises(ValueError, match=r"\[mcp_servers\.bad\]"):
         load_config(base_dir=tmp_path, env={})
+
+
+def test_tts_engine_and_vad_settings_toml_and_env_overrides(tmp_path: Path) -> None:
+    (tmp_path / "config.toml").write_text(
+        """
+tts_engine = "EDGE"
+local_tts_model = "models/kokoro.onnx"
+local_tts_voices = "models/voices.bin"
+vad_model_path = "models/silero_vad.onnx"
+vad_threshold = 0.65
+""",
+        encoding="utf-8",
+    )
+    cfg = load_config(base_dir=tmp_path, env={})
+    resolved_base = tmp_path.resolve()
+    assert cfg.tts_engine == "edge"
+    assert cfg.local_tts_model == resolved_base / "models" / "kokoro.onnx"
+    assert cfg.local_tts_voices == resolved_base / "models" / "voices.bin"
+    assert cfg.vad_model_path == resolved_base / "models" / "silero_vad.onnx"
+    assert cfg.vad_threshold == pytest.approx(0.65)
+
+    abs_model = tmp_path.resolve() / "abs" / "kokoro.onnx"
+    abs_voices = tmp_path.resolve() / "abs" / "voices.bin"
+    abs_vad = tmp_path.resolve() / "abs" / "vad.onnx"
+    cfg_env = load_config(
+        base_dir=tmp_path,
+        env={
+            "BEYOND_TTS_ENGINE": "local",
+            "BEYOND_LOCAL_TTS_MODEL": str(abs_model),
+            "BEYOND_LOCAL_TTS_VOICES": str(abs_voices),
+            "BEYOND_VAD_MODEL": str(abs_vad),
+            "BEYOND_VAD_THRESHOLD": "0.35",
+        },
+    )
+    assert cfg_env.tts_engine == "local"
+    assert cfg_env.local_tts_model == abs_model
+    assert cfg_env.local_tts_voices == abs_voices
+    assert cfg_env.vad_model_path == abs_vad
+    assert cfg_env.vad_threshold == pytest.approx(0.35)
+
+
+@pytest.mark.parametrize("engine", ["auto", "local", "edge", "sapi"])
+def test_valid_tts_engines(tmp_path: Path, engine: str) -> None:
+    cfg = load_config(base_dir=tmp_path, env={"BEYOND_TTS_ENGINE": engine})
+    assert cfg.tts_engine == engine
+
+
+def test_invalid_tts_engine_and_vad_threshold_raise(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="BEYOND_TTS_ENGINE"):
+        load_config(base_dir=tmp_path, env={"BEYOND_TTS_ENGINE": "piper"})
+
+    (tmp_path / "config.toml").write_text('tts_engine = "invalid"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="tts_engine"):
+        load_config(base_dir=tmp_path, env={})
+
+    (tmp_path / "config.toml").write_text("vad_threshold = 1.5\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="vad_threshold"):
+        load_config(base_dir=tmp_path, env={})
+
+    (tmp_path / "config.toml").unlink()
+    with pytest.raises(ValueError, match="BEYOND_VAD_THRESHOLD"):
+        load_config(base_dir=tmp_path, env={"BEYOND_VAD_THRESHOLD": "-0.1"})

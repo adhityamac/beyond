@@ -7,12 +7,15 @@ import difflib
 import queue
 import re
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 import keyboard
 import numpy as np
 import sounddevice as sd
 from faster_whisper import WhisperModel
+
+from beyond.vad import VoiceActivityDetector
 
 try:
     from beyond.text import is_wake, strip_wake_prefix
@@ -118,8 +121,12 @@ def collect_until_silence(
     max_duration: float = 15.0,
     no_speech_timeout: float = 5.0,
     silence_blocks: int = 12,
+    vad: VoiceActivityDetector | None = None,
 ) -> np.ndarray | None:
     """Collect speech after wake detection until silence hysteresis or timeout."""
+    if vad is not None:
+        vad.reset()
+
     blocks: list[np.ndarray] = []
     heard = False
     quiet = 0
@@ -134,7 +141,12 @@ def collect_until_silence(
             continue
 
         blocks.append(blk)
-        if rms(blk) > speech_rms:
+        if vad is not None:
+            is_active, _ = vad.is_speech(blk, rms_threshold=speech_rms)
+        else:
+            is_active = rms(blk) > speech_rms
+
+        if is_active:
             heard = True
             quiet = 0
         else:
@@ -162,6 +174,9 @@ class SpeechInput:
         stt_model: Any = None,
         wake_model: Any = None,
         on_state: Callable[[str], None] | None = None,
+        vad_model_path: Path | None = None,
+        vad_threshold: float = 0.5,
+        vad: VoiceActivityDetector | None = None,
     ) -> None:
         self.stt_size = stt_size
         self.wake_word = wake_word
@@ -174,6 +189,15 @@ class SpeechInput:
         self.stt_model = stt_model
         self.wake_model = wake_model
         self.on_state = on_state
+        self.vad: VoiceActivityDetector = (
+            vad
+            if vad is not None
+            else VoiceActivityDetector(
+                model_path=vad_model_path,
+                threshold=vad_threshold,
+                sample_rate=sample_rate,
+            )
+        )
 
     def _emit_state(self, state: str) -> None:
         """Safely notify the optional state callback."""
@@ -208,7 +232,7 @@ class SpeechInput:
         self._emit_state("listening")
         try:
             with stream:
-                return collect_until_silence(q, speech_rms=threshold)
+                return collect_until_silence(q, speech_rms=threshold, vad=self.vad)
         except RuntimeError:
             raise
         except Exception as exc:
@@ -257,7 +281,10 @@ class SpeechInput:
                     if (
                         len(ring) >= 10
                         and (last_check is None or now - last_check > 0.8)
-                        and rms(np.concatenate(list(ring)[-6:])) > threshold
+                        and self.vad.is_speech(
+                            np.concatenate(list(ring)[-6:]),
+                            rms_threshold=threshold,
+                        )[0]
                     ):
                         last_check = now
                         if self.wake_model is not None:
@@ -278,11 +305,15 @@ class SpeechInput:
                                         break
                                 captured = list(ring) + queued
                                 tail = captured[-6:]
-                                if tail and rms(np.concatenate(tail)) > threshold:
+                                if tail and self.vad.is_speech(
+                                    np.concatenate(tail),
+                                    rms_threshold=threshold,
+                                )[0]:
                                     trailing = collect_until_silence(
                                         q,
                                         speech_rms=threshold,
                                         no_speech_timeout=1.2,
+                                        vad=self.vad,
                                     )
                                     if trailing is not None:
                                         captured.append(trailing)

@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from beyond import voice_in
+from beyond.vad import VoiceActivityDetector
 from beyond.voice_in import (
     SpeechInput,
     beep,
@@ -117,6 +118,44 @@ def test_collect_until_silence_times_out_when_no_speech() -> None:
 
     audio = collect_until_silence(q, speech_rms=0.05, no_speech_timeout=0.05)
     assert audio is None
+
+
+def test_collect_until_silence_uses_vad() -> None:
+    class StubVAD:
+        def __init__(self) -> None:
+            self.reset_calls = 0
+            self.decisions = iter([True, True, False, False])
+
+        def reset(self) -> None:
+            self.reset_calls += 1
+
+        def is_speech(self, chunk: np.ndarray, rms_threshold: float | None = None) -> tuple[bool, float]:
+            val = next(self.decisions, False)
+            return val, (0.9 if val else 0.1)
+
+    q: queue.Queue[np.ndarray] = queue.Queue()
+    # Low-RMS blocks that RMS alone would reject, but StubVAD marks first two as speech
+    low = np.full(1600, 0.0001, dtype=np.float32)
+    for _ in range(4):
+        q.put(low)
+
+    vad = StubVAD()
+    audio = collect_until_silence(q, speech_rms=0.5, silence_blocks=2, vad=vad)  # type: ignore[arg-type]
+    assert vad.reset_calls == 1
+    assert audio is not None
+    assert len(audio) == 4 * 1600
+
+
+def test_speech_input_accepts_vad_options(tmp_path) -> None:
+    custom_vad = VoiceActivityDetector(threshold=0.7)
+    si_custom = SpeechInput(vad=custom_vad)
+    assert si_custom.vad is custom_vad
+
+    missing_model = tmp_path / "missing_silero.onnx"
+    si_path = SpeechInput(vad_model_path=missing_model, vad_threshold=0.65)
+    assert si_path.vad.model_path == missing_model
+    assert si_path.vad.threshold == pytest.approx(0.65)
+    assert si_path.vad.using_onnx is False
 
 
 def test_speech_input_load_models_and_listen_text(monkeypatch: pytest.MonkeyPatch) -> None:

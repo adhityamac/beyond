@@ -31,6 +31,7 @@ DEFAULT_SEARCH_DIRS: tuple[str, ...] = ("Desktop", "Documents", "Downloads")
 
 _TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
 _FALSE_STRINGS = frozenset({"0", "false", "no", "off"})
+_VALID_TTS_ENGINES = frozenset({"auto", "local", "edge", "sapi"})
 
 
 def _default_base_dir() -> Path:
@@ -77,6 +78,30 @@ def _resolve_path(raw: str | Path, base_dir: Path) -> Path:
     return p if p.is_absolute() else base_dir / p
 
 
+def _parse_optional_path(value: Any, base_dir: Path) -> Path | None:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw or raw.lower() == "none":
+        return None
+    return _resolve_path(raw, base_dir)
+
+
+def _parse_tts_engine(value: Any, *, key: str) -> str:
+    norm = str(value).strip().lower()
+    if norm not in _VALID_TTS_ENGINES:
+        allowed = ", ".join(sorted(_VALID_TTS_ENGINES))
+        raise ValueError(f"Invalid {key}: {value!r} (expected one of: {allowed})")
+    return norm
+
+
+def _parse_vad_threshold(value: Any, *, key: str) -> float:
+    num = float(value)
+    if not 0.0 <= num <= 1.0:
+        raise ValueError(f"{key} must be between 0.0 and 1.0, got {value!r}")
+    return num
+
+
 @dataclass(slots=True)
 class BeyondConfig:
     """Runtime configuration for Beyond."""
@@ -95,9 +120,14 @@ class BeyondConfig:
     pill_enabled: bool = True
     voice: str = "en-GB-RyanNeural"
     tts_rate: str = "+5%"
+    tts_engine: str = "auto"
+    local_tts_model: Path | None = None
+    local_tts_voices: Path | None = None
     stt_size: str = "small.en"
     sample_rate: int = 16000
     speech_rms: float | None = None
+    vad_model_path: Path | None = None
+    vad_threshold: float = 0.5
     top_k_memories: int = 6
     memory_dedup_threshold: float = 0.90
     low_battery_threshold: int = 20
@@ -188,12 +218,30 @@ def load_config(
         cfg.voice = str(toml_data["voice"])
     if "tts_rate" in toml_data:
         cfg.tts_rate = str(toml_data["tts_rate"])
+    if "tts_engine" in toml_data:
+        cfg.tts_engine = _parse_tts_engine(toml_data["tts_engine"], key="tts_engine")
+    if "local_tts_model" in toml_data:
+        cfg.local_tts_model = _parse_optional_path(
+            toml_data["local_tts_model"], resolved_base
+        )
+    if "local_tts_voices" in toml_data:
+        cfg.local_tts_voices = _parse_optional_path(
+            toml_data["local_tts_voices"], resolved_base
+        )
     if "stt_size" in toml_data:
         cfg.stt_size = str(toml_data["stt_size"])
     if "sample_rate" in toml_data:
         cfg.sample_rate = int(toml_data["sample_rate"])
     if "speech_rms" in toml_data:
         cfg.speech_rms = _parse_speech_rms(toml_data["speech_rms"])
+    if "vad_model_path" in toml_data:
+        cfg.vad_model_path = _parse_optional_path(
+            toml_data["vad_model_path"], resolved_base
+        )
+    if "vad_threshold" in toml_data:
+        cfg.vad_threshold = _parse_vad_threshold(
+            toml_data["vad_threshold"], key="vad_threshold"
+        )
     if "top_k_memories" in toml_data:
         cfg.top_k_memories = int(toml_data["top_k_memories"])
     if "memory_dedup_threshold" in toml_data:
@@ -304,12 +352,38 @@ def load_config(
         cfg.voice = env_map["BEYOND_VOICE"].strip()
     if "BEYOND_TTS_RATE" in env_map and env_map["BEYOND_TTS_RATE"].strip():
         cfg.tts_rate = env_map["BEYOND_TTS_RATE"].strip()
+    if "BEYOND_TTS_ENGINE" in env_map and env_map["BEYOND_TTS_ENGINE"].strip():
+        cfg.tts_engine = _parse_tts_engine(
+            env_map["BEYOND_TTS_ENGINE"], key="BEYOND_TTS_ENGINE"
+        )
+    if (
+        "BEYOND_LOCAL_TTS_MODEL" in env_map
+        and env_map["BEYOND_LOCAL_TTS_MODEL"].strip()
+    ):
+        cfg.local_tts_model = _parse_optional_path(
+            env_map["BEYOND_LOCAL_TTS_MODEL"], resolved_base
+        )
+    if (
+        "BEYOND_LOCAL_TTS_VOICES" in env_map
+        and env_map["BEYOND_LOCAL_TTS_VOICES"].strip()
+    ):
+        cfg.local_tts_voices = _parse_optional_path(
+            env_map["BEYOND_LOCAL_TTS_VOICES"], resolved_base
+        )
     if "BEYOND_STT_SIZE" in env_map and env_map["BEYOND_STT_SIZE"].strip():
         cfg.stt_size = env_map["BEYOND_STT_SIZE"].strip()
     if "BEYOND_SAMPLE_RATE" in env_map and env_map["BEYOND_SAMPLE_RATE"].strip():
         cfg.sample_rate = int(env_map["BEYOND_SAMPLE_RATE"])
     if "BEYOND_SPEECH_RMS" in env_map and env_map["BEYOND_SPEECH_RMS"].strip():
         cfg.speech_rms = _parse_speech_rms(env_map["BEYOND_SPEECH_RMS"])
+    if "BEYOND_VAD_MODEL" in env_map and env_map["BEYOND_VAD_MODEL"].strip():
+        cfg.vad_model_path = _parse_optional_path(
+            env_map["BEYOND_VAD_MODEL"], resolved_base
+        )
+    if "BEYOND_VAD_THRESHOLD" in env_map and env_map["BEYOND_VAD_THRESHOLD"].strip():
+        cfg.vad_threshold = _parse_vad_threshold(
+            env_map["BEYOND_VAD_THRESHOLD"], key="BEYOND_VAD_THRESHOLD"
+        )
     if "BEYOND_TOP_K_MEMORIES" in env_map and env_map["BEYOND_TOP_K_MEMORIES"].strip():
         cfg.top_k_memories = int(env_map["BEYOND_TOP_K_MEMORIES"])
     if (

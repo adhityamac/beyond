@@ -150,9 +150,17 @@ def main(argv: list[str] | None = None) -> int:
             embed_model=config.embed_model,
         )
         speaker = Speaker(
-            voice=config.voice,
-            tts_rate=config.tts_rate,
-            name=config.name,
+            **_compatible_kwargs(
+                Speaker,
+                {
+                    "voice": config.voice,
+                    "tts_rate": config.tts_rate,
+                    "name": config.name,
+                    "tts_engine": getattr(config, "tts_engine", "auto"),
+                    "local_tts_model": getattr(config, "local_tts_model", None),
+                    "local_tts_voices": getattr(config, "local_tts_voices", None),
+                },
+            )
         )
 
         if (
@@ -237,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
                     "hotkey": config.hotkey,
                     "sample_rate": config.sample_rate,
                     "speech_rms": config.speech_rms,
+                    "vad_model_path": getattr(config, "vad_model_path", None),
+                    "vad_threshold": getattr(config, "vad_threshold", 0.5),
                     "on_state": on_state,
                 },
             )

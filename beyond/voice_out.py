@@ -12,6 +12,7 @@ import re
 import subprocess
 import threading
 import wave
+from pathlib import Path
 from typing import Callable
 
 import edge_tts
@@ -33,6 +34,7 @@ except ImportError:
 
 
 AudioData = tuple[np.ndarray, int]
+_VALID_TTS_ENGINES = ("auto", "local", "edge", "sapi")
 
 _SAPI_PS_SCRIPT = """
 Add-Type -AssemblyName System.Speech
@@ -122,6 +124,95 @@ def synthesize_sapi(text: str) -> AudioData | None:
         return None
 
 
+def _to_int16_audio(samples: object, sample_rate: int) -> AudioData | None:
+    """Normalize float32/int16/bytes audio samples to mono int16 ndarray."""
+    if isinstance(samples, (bytes, bytearray)):
+        arr = np.frombuffer(samples, dtype=np.int16).copy()
+    else:
+        arr = np.asarray(samples)
+
+    if arr.size == 0:
+        return None
+
+    if arr.ndim > 1:
+        arr = np.squeeze(arr)
+        if arr.ndim > 1:
+            arr = arr[:, 0]
+
+    if np.issubdtype(arr.dtype, np.floating):
+        arr = (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
+    elif arr.dtype != np.int16:
+        arr = arr.astype(np.int16)
+    else:
+        arr = arr.copy()
+
+    return arr, int(sample_rate)
+
+
+def synthesize_local_neural(
+    text: str,
+    model_path: Path | None = None,
+    voices_path: Path | None = None,
+    voice: str = "af_heart",
+    speed: float = 1.0,
+) -> tuple[np.ndarray, int] | None:
+    """Offline neural TTS via optional kokoro_onnx or piper, returning int16 PCM.
+
+    Returns None gracefully if text is empty, model files are missing, or
+    neither optional backend library is available.
+    """
+    cleaned = clean_for_speech(text)
+    if not cleaned or model_path is None:
+        return None
+
+    model_p = Path(model_path)
+    if not model_p.is_file():
+        return None
+
+    voices_p = Path(voices_path) if voices_path is not None else None
+    if voices_p is not None and not voices_p.is_file():
+        return None
+
+    try:
+        import kokoro_onnx  # type: ignore[import-not-found]
+    except ImportError:
+        kokoro_onnx = None
+
+    if kokoro_onnx is not None:
+        try:
+            if voices_p is not None:
+                kokoro = kokoro_onnx.Kokoro(str(model_p), str(voices_p))
+            else:
+                kokoro = kokoro_onnx.Kokoro(str(model_p))
+            samples, sample_rate = kokoro.create(cleaned, voice=voice, speed=speed)
+            audio = _to_int16_audio(samples, sample_rate)
+            if audio is not None:
+                return audio
+        except Exception as exc:
+            print(f"[local tts error] kokoro_onnx failed: {exc}")
+
+    try:
+        from piper.voice import PiperVoice  # type: ignore[import-not-found]
+    except ImportError:
+        PiperVoice = None
+
+    if PiperVoice is not None:
+        try:
+            if voices_p is not None:
+                piper_voice = PiperVoice.load(str(model_p), config_path=str(voices_p))
+            else:
+                piper_voice = PiperVoice.load(str(model_p))
+            raw = b"".join(piper_voice.synthesize_stream_raw(cleaned))
+            sample_rate = int(getattr(getattr(piper_voice, "config", None), "sample_rate", 22050))
+            audio = _to_int16_audio(raw, sample_rate)
+            if audio is not None:
+                return audio
+        except Exception as exc:
+            print(f"[local tts error] piper failed: {exc}")
+
+    return None
+
+
 class Speaker:
     """Overlapped TTS synthesis and audio playback with generation-counter interrupts."""
 
@@ -133,10 +224,20 @@ class Speaker:
         synth_fn: Callable[[str], AudioData | None] | None = None,
         play_fn: Callable[[np.ndarray, int], None] | None = None,
         stop_fn: Callable[[], None] | None = None,
+        tts_engine: str = "auto",
+        local_tts_model: Path | None = None,
+        local_tts_voices: Path | None = None,
     ) -> None:
+        if tts_engine not in _VALID_TTS_ENGINES:
+            raise ValueError(
+                f"Invalid tts_engine {tts_engine!r}; expected one of {_VALID_TTS_ENGINES}"
+            )
         self.voice = voice
         self.tts_rate = tts_rate
         self.name = name
+        self.tts_engine = tts_engine
+        self.local_tts_model = Path(local_tts_model) if local_tts_model is not None else None
+        self.local_tts_voices = Path(local_tts_voices) if local_tts_voices is not None else None
         self._synth_fn = synth_fn
         self._play_fn = play_fn or _default_play
         self._stop_fn = stop_fn or _default_stop
@@ -282,13 +383,8 @@ class Speaker:
                 buf += chunk["data"]
         return bytes(buf)
 
-    def _default_synth(self, text: str, gen: int) -> AudioData | None:
-        cleaned = clean_for_speech(text)
-        if not cleaned:
-            return None
-        if self.is_interrupted(gen) or self._is_closed():
-            return None
-
+    def _synth_edge(self, cleaned: str, gen: int) -> tuple[AudioData | None, bool]:
+        """Synthesize via edge-tts. Returns (audio, cancelled)."""
         try:
             fut = asyncio.run_coroutine_threadsafe(
                 self._fetch_edge_audio(cleaned),
@@ -297,7 +393,7 @@ class Speaker:
             with self._lock:
                 if gen != self._gen_id or self._closed:
                     fut.cancel()
-                    return None
+                    return None, True
                 self._active_future = fut
             try:
                 mp3_bytes = fut.result()
@@ -307,7 +403,7 @@ class Speaker:
                         self._active_future = None
 
             if self.is_interrupted(gen) or self._is_closed():
-                return None
+                return None, True
             if not mp3_bytes:
                 raise RuntimeError("edge-tts returned empty audio")
 
@@ -317,14 +413,59 @@ class Speaker:
                 nchannels=1,
                 sample_rate=24000,
             )
-            return np.frombuffer(dec.samples, dtype=np.int16).copy(), int(dec.sample_rate)
+            audio_data: AudioData = (
+                np.frombuffer(dec.samples, dtype=np.int16).copy(),
+                int(dec.sample_rate),
+            )
+            return audio_data, False
         except concurrent.futures.CancelledError:
-            return None
+            return None, True
         except Exception as exc:
             if self.is_interrupted(gen) or self._is_closed():
-                return None
+                return None, True
             print(f"[tts error] {exc}; falling back to SAPI")
+            return None, False
+
+    def _try_local_neural(self, cleaned: str) -> AudioData | None:
+        try:
+            return synthesize_local_neural(
+                cleaned,
+                model_path=self.local_tts_model,
+                voices_path=self.local_tts_voices,
+            )
+        except Exception as exc:
+            print(f"[local tts error] {exc}")
+            return None
+
+    def _default_synth(self, text: str, gen: int) -> AudioData | None:
+        cleaned = clean_for_speech(text)
+        if not cleaned:
+            return None
+        if self.is_interrupted(gen) or self._is_closed():
+            return None
+
+        if self.tts_engine == "sapi":
             return synthesize_sapi(cleaned)
+
+        if self.tts_engine in ("local", "auto") and (
+            self.tts_engine == "local" or self.local_tts_model is not None
+        ):
+            audio = self._try_local_neural(cleaned)
+            if self.is_interrupted(gen) or self._is_closed():
+                return None
+            if audio is not None:
+                return audio
+
+        if self.tts_engine in ("edge", "auto"):
+            audio, cancelled = self._synth_edge(cleaned, gen)
+            if cancelled or self.is_interrupted(gen) or self._is_closed():
+                return None
+            if audio is not None:
+                return audio
+
+        if self.is_interrupted(gen) or self._is_closed():
+            return None
+        return synthesize_sapi(cleaned)
 
     def _synth_loop(self) -> None:
         while True:

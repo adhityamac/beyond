@@ -78,9 +78,14 @@ def _fake_config(tmp_path: Path) -> SimpleNamespace:
         wake_word="beyond",
         voice="en-GB-RyanNeural",
         tts_rate="+5%",
+        tts_engine="auto",
+        local_tts_model=None,
+        local_tts_voices=None,
         stt_size="small.en",
         sample_rate=16000,
         speech_rms=None,
+        vad_model_path=None,
+        vad_threshold=0.5,
         top_k_memories=6,
         memory_dedup_threshold=0.90,
         pill_enabled=True,
@@ -771,3 +776,150 @@ def test_main_loads_mcp_tools_and_closes_clients_in_finally(
     assert load_calls == [cfg.mcp_servers]
     assert captured_tool_kw["extra_tools"] == {"mcp_filesystem_read": fake_mcp_tool}
     assert closed_clients == ["fs", "git"]
+
+
+def test_main_passes_phase9_tts_and_vad_kwargs_with_compatibility(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = _fake_config(tmp_path)
+    cfg.tts_engine = "local"
+    cfg.local_tts_model = tmp_path / "kokoro.onnx"
+    cfg.local_tts_voices = tmp_path / "voices.bin"
+    cfg.vad_model_path = tmp_path / "silero_vad.onnx"
+    cfg.vad_threshold = 0.72
+
+    captured_speaker_kw: dict[str, object] = {}
+    captured_speech_kw: dict[str, object] = {}
+
+    class FakeMemoryStore:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeKnowledgeBase:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def save_session_summary(self, summary: str, turns_count: int = 0) -> int:
+            return 1
+
+        def close(self) -> None:
+            pass
+
+    class FakeSpeaker:
+        def __init__(self, **kwargs: object) -> None:
+            captured_speaker_kw.update(kwargs)
+
+        def say(self, text: str) -> int:
+            return 0
+
+        def wait_idle(self) -> bool:
+            return True
+
+        def interrupt(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class FakeTimerManager:
+        def __init__(self, on_fire=None) -> None:
+            pass
+
+        def list_timers(self) -> list[dict[str, object]]:
+            return []
+
+        def shutdown(self) -> None:
+            pass
+
+    class FakeProactiveEngine:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+    class FakeSpeechInput:
+        def __init__(self, **kwargs: object) -> None:
+            captured_speech_kw.update(kwargs)
+
+        def load_models(self) -> None:
+            pass
+
+        def listen_text(self) -> str:
+            raise EOFError
+
+    class FakeBrain:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def think(self, history: list[dict[str, object]], text: str) -> str:
+            return "ok"
+
+    monkeypatch.setattr(app_mod, "load_config", lambda config_path=None: cfg)
+    monkeypatch.setattr(app_mod, "pick_model", lambda m, explicit=False: m)
+    monkeypatch.setattr(app_mod, "detect_capabilities", lambda m: (True, True))
+    monkeypatch.setattr(app_mod.ollama, "generate", lambda **kw: None)
+    monkeypatch.setattr(app_mod, "MemoryStore", FakeMemoryStore)
+    monkeypatch.setattr(app_mod, "make_memory_tools", lambda mem: ())
+    monkeypatch.setattr(app_mod, "KnowledgeBase", FakeKnowledgeBase)
+    monkeypatch.setattr(app_mod, "make_knowledge_tools", lambda kb, dirs: ())
+    monkeypatch.setattr(app_mod, "Speaker", FakeSpeaker)
+    monkeypatch.setattr(app_mod, "TimerManager", FakeTimerManager)
+    monkeypatch.setattr(app_mod, "ProactiveEngine", FakeProactiveEngine)
+    monkeypatch.setattr(app_mod, "make_proactive_tools", lambda eng: ())
+    monkeypatch.setattr(app_mod, "StatusPill", None)
+    monkeypatch.setattr(app_mod, "build_tool_registry", lambda **kw: {})
+    monkeypatch.setattr(app_mod, "BeyondBrain", FakeBrain)
+    monkeypatch.setattr(app_mod, "SpeechInput", FakeSpeechInput)
+    monkeypatch.setattr(app_mod.keyboard, "add_hotkey", lambda key, cb: None)
+
+    rc = app_mod.main([])
+
+    assert rc == 0
+    assert captured_speaker_kw["tts_engine"] == "local"
+    assert captured_speaker_kw["local_tts_model"] == tmp_path / "kokoro.onnx"
+    assert captured_speaker_kw["local_tts_voices"] == tmp_path / "voices.bin"
+    assert captured_speech_kw["vad_model_path"] == tmp_path / "silero_vad.onnx"
+    assert captured_speech_kw["vad_threshold"] == pytest.approx(0.72)
+
+    # Also verify _compatible_kwargs strips unknown args when mocked with strict signatures.
+    class StrictSpeaker(FakeSpeaker):
+        def __init__(self, voice: str, tts_rate: str, name: str) -> None:
+            super().__init__(voice=voice, tts_rate=tts_rate, name=name)
+
+    class StrictSpeechInput(FakeSpeechInput):
+        def __init__(
+            self,
+            stt_size: str,
+            wake_word: str,
+            wake_enabled: bool,
+            hotkey: str,
+            sample_rate: int,
+            speech_rms: float | None,
+            on_state: object,
+        ) -> None:
+            super().__init__(
+                stt_size=stt_size,
+                wake_word=wake_word,
+                wake_enabled=wake_enabled,
+                hotkey=hotkey,
+                sample_rate=sample_rate,
+                speech_rms=speech_rms,
+                on_state=on_state,
+            )
+
+    captured_speaker_kw.clear()
+    captured_speech_kw.clear()
+    monkeypatch.setattr(app_mod, "Speaker", StrictSpeaker)
+    monkeypatch.setattr(app_mod, "SpeechInput", StrictSpeechInput)
+
+    rc2 = app_mod.main([])
+    assert rc2 == 0
+    assert "tts_engine" not in captured_speaker_kw
+    assert "vad_model_path" not in captured_speech_kw
