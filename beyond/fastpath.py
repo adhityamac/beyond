@@ -44,6 +44,18 @@ _VOL_SET_RE = re.compile(
 _LOCK_RE = re.compile(
     r"^(?:lock\s+(?:my\s+|the\s+)?(?:pc|computer|screen|workstation)|lock\s+screen)$"
 )
+_MEDIA_PLAY_PAUSE_RE = re.compile(
+    r"^(?:pause(?:\s+(?:the\s+)?(?:music|song|track|spotify|audio))?|"
+    r"(?:resume|unpause)(?:\s+(?:the\s+)?(?:music|song|track|spotify|audio))?|"
+    r"play\s+(?:the\s+)?music)$"
+)
+_MEDIA_STOP_RE = re.compile(r"^stop\s+(?:the\s+)?(?:music|song|track|spotify|audio)$")
+_MEDIA_NEXT_RE = re.compile(r"^(?:next|skip)\s+(?:the\s+)?(?:song|track)$")
+_MEDIA_PREV_RE = re.compile(r"^(?:previous|prev)\s+(?:the\s+)?(?:song|track)$")
+_SPOTIFY_PLAY_RE = re.compile(
+    r"^(?:(?:open|launch|start)\s+spotify\s+and\s+play\s+(.+?)(?:\s+on\s+spotify)?|"
+    r"play\s+(.+?)\s+on\s+spotify)$"
+)
 _OPEN_APP_RE = re.compile(r"^(?:open|launch|start)\s+([a-z0-9][a-z0-9 ._-]{0,40})$")
 
 
@@ -131,6 +143,24 @@ def try_fastpath(
 
     if _LOCK_RE.match(norm):
         return _execute_safe_tool(tools, "system_power", {"action": "lock"})
+
+    if _MEDIA_PLAY_PAUSE_RE.match(norm):
+        return _execute_safe_tool(tools, "media_control", {"action": "play_pause"})
+
+    if _MEDIA_STOP_RE.match(norm):
+        return _execute_safe_tool(tools, "media_control", {"action": "stop"})
+
+    if _MEDIA_NEXT_RE.match(norm):
+        return _execute_safe_tool(tools, "media_control", {"action": "next"})
+
+    if _MEDIA_PREV_RE.match(norm):
+        return _execute_safe_tool(tools, "media_control", {"action": "prev"})
+
+    spotify_match = _SPOTIFY_PLAY_RE.match(norm)
+    if spotify_match:
+        query = (spotify_match.group(1) or spotify_match.group(2) or "").strip()
+        if query:
+            return _execute_safe_tool(tools, "play_spotify", {"query": query})
 
     app_match = _OPEN_APP_RE.match(norm)
     if app_match:

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 from typing import Any
+from urllib.parse import quote
 
 import comtypes
 import psutil
 from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
 
+from beyond.tools._spotify import play_spotify_query
 from beyond.tools.meta import tool
 
 _KEYEVENTF_EXTENDEDKEY = 0x0001
@@ -173,6 +176,16 @@ def media_control(action: str) -> str:
         return f"Could not send media key: {exc}"
 
     return f"Sent media command: {canonical}."
+
+
+@tool(tier=1, group="system", timeout=10.0)
+def play_spotify(query: str) -> str:
+    """Open Spotify and play a song, artist, or playlist on Windows.
+
+    Args:
+        query: Song, artist, playlist name, or Spotify URI to play.
+    """
+    return play_spotify_query(query)
 
 
 @tool(tier=1, group="system", timeout=10.0)

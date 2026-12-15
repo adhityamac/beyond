@@ -348,6 +348,7 @@ def test_build_tool_registry_contains_all_tools(tmp_path: Path) -> None:
             "system_status",
             "volume_control",
             "media_control",
+            "play_spotify",
             "brightness_control",
             "system_power",
             "fetch_webpage",
