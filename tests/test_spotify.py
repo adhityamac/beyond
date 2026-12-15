@@ -27,8 +27,9 @@ def test_play_spotify_query_uses_uia_play_button() -> None:
     assert reply == "Playing 'blinding lights' on Spotify."
 
 
-def test_play_spotify_query_falls_back_to_enter_when_uia_missing() -> None:
+def test_play_spotify_query_falls_back_to_click_then_enter_when_uia_missing() -> None:
     opened: list[str] = []
+    clicked: list[bool] = []
     entered: list[bool] = []
 
     reply = play_spotify_query(
@@ -36,13 +37,28 @@ def test_play_spotify_query_falls_back_to_enter_when_uia_missing() -> None:
         startfile_fn=opened.append,
         focus_fn=lambda _t: "Focused",
         uia_play_fn=lambda: False,
+        click_fallback_fn=lambda: (clicked.append(True), True)[1],
         send_enter_fn=lambda: (entered.append(True), True)[1],
         sleep_fn=lambda _s: None,
     )
 
     assert opened == ["spotify:search:daft%20punk"]
-    assert entered == [True]
+    assert clicked == [True]
+    assert entered == []
     assert reply == "Playing 'daft punk' on Spotify."
+
+    entered.clear()
+    reply2 = play_spotify_query(
+        "daft punk",
+        startfile_fn=opened.append,
+        focus_fn=lambda _t: "Focused",
+        uia_play_fn=lambda: False,
+        click_fallback_fn=lambda: False,
+        send_enter_fn=lambda: (entered.append(True), True)[1],
+        sleep_fn=lambda _s: None,
+    )
+    assert entered == [True]
+    assert reply2 == "Playing 'daft punk' on Spotify."
 
 
 def test_play_spotify_query_direct_uri_skips_search() -> None:

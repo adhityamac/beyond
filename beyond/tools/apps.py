@@ -20,6 +20,32 @@ def _strip_quotes(token: str) -> str:
     return token
 
 
+def _find_windows_app(exe_name: str) -> Path | str | None:
+    """Locate common Windows GUI apps installed outside PATH."""
+    key = exe_name.lower().strip()
+    if key == "brave":
+        for root in (
+            os.environ.get("ProgramFiles", ""),
+            os.environ.get("ProgramFiles(x86)", ""),
+            os.environ.get("LocalAppData", ""),
+        ):
+            if root:
+                candidate = Path(root) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe"
+                if candidate.is_file():
+                    return candidate
+        return None
+    if key == "spotify":
+        candidates = [
+            Path(os.environ.get("AppData", "")) / "Spotify" / "Spotify.exe",
+            Path(os.environ.get("LocalAppData", "")) / "Microsoft" / "WindowsApps" / "Spotify.exe",
+        ]
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+        return "spotify:"
+    return None
+
+
 def make_app_tools(
     apps: Mapping[str, str],
     allowed_dirs: Sequence[Path],
@@ -55,6 +81,12 @@ def make_app_tools(
 
         target = apps_map.get(key)
         if not target:
+            for suffix in (" browser", " app"):
+                if key.endswith(suffix):
+                    target = apps_map.get(key[: -len(suffix)].strip())
+                    if target:
+                        break
+        if not target:
             known = ", ".join(apps_map) or "none"
             return f"Unknown app {name}. Known apps: {known}."
 
@@ -70,6 +102,19 @@ def make_app_tools(
                 try:
                     os.startfile(parts[0])
                 except OSError as exc:
+                    fallback = _find_windows_app(parts[0])
+                    if isinstance(fallback, Path):
+                        cmd = [str(fallback)]
+                        if key == "spotify":
+                            cmd.append("--force-renderer-accessibility")
+                        subprocess.Popen(cmd, shell=False)
+                        return f"Opened {name}."
+                    if isinstance(fallback, str) and hasattr(os, "startfile"):
+                        try:
+                            os.startfile(fallback)
+                            return f"Opened {name}."
+                        except OSError:
+                            pass
                     return f"Could not open {name}: {exc}"
             else:
                 return f"Could not open {name}: executable '{parts[0]}' was not found."

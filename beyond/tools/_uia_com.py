@@ -122,9 +122,12 @@ class ComtypesUIABackend:
         while stack and len(collected) < max_controls:
             element, depth = stack.pop(0)
             if depth > 0:
-                name = (getattr(element, "CurrentName", "") or "").strip()
-                ctype = (getattr(element, "CurrentLocalizedControlType", "") or "").strip()
-                auto_id = (getattr(element, "CurrentAutomationId", "") or "").strip()
+                try:
+                    name = (getattr(element, "CurrentName", "") or "").strip()
+                    ctype = (getattr(element, "CurrentLocalizedControlType", "") or "").strip()
+                    auto_id = (getattr(element, "CurrentAutomationId", "") or "").strip()
+                except Exception:
+                    continue
                 if name or auto_id:
                     collected.append(
                         (
@@ -139,10 +142,16 @@ class ComtypesUIABackend:
                     )
             if depth >= max_depth:
                 continue
-            child = walker.GetFirstChildElement(element)
+            try:
+                child = walker.GetFirstChildElement(element)
+            except Exception:
+                child = None
             while child is not None and len(collected) + len(stack) < max_controls * 2:
                 stack.append((child, depth + 1))
-                child = walker.GetNextSiblingElement(child)
+                try:
+                    child = walker.GetNextSiblingElement(child)
+                except Exception:
+                    child = None
 
         return collected
 
