@@ -21,7 +21,7 @@ __all__ = ["DEFAULT_APPS", "DEFAULT_SEARCH_DIRS", "BeyondConfig", "load_config"]
 DEFAULT_APPS: dict[str, str] = {
     "notepad": "notepad", "calculator": "calc", "paint": "mspaint",
     "file explorer": "explorer", "chrome": "chrome", "edge": "msedge",
-    "vscode": "code", "spotify": "spotify",
+    "brave": "brave", "vscode": "code", "spotify": "spotify",
 }
 DEFAULT_SEARCH_DIRS: tuple[str, ...] = ("Desktop", "Documents", "Downloads")
 
@@ -91,6 +91,7 @@ class BeyondConfig:
     telegram_token: str = ""
     telegram_chat_id: str = ""
     voice_fx: float = 0.0
+    orb_accent: str = "#3b82f6"
 
 
 # (toml_key, env_key, config_attr, toml_kind, env_kind)
@@ -127,6 +128,7 @@ _SCALAR_FIELDS: tuple[tuple[str, str, str, str, str], ...] = (
     ("memory_db", "BEYOND_MEMORY_DB", "memory_db_path", "req_path", "req_path"),
     ("memory_json", "BEYOND_MEMORY_JSON", "memory_json_path", "req_path", "req_path"),
     ("knowledge_db", "BEYOND_KNOWLEDGE_DB", "knowledge_db_path", "req_path", "req_path"),
+    ("orb_accent", "BEYOND_ORB_ACCENT", "orb_accent", "str", "str_strip"),
 )
 
 _KNOWN_TOP_LEVEL_KEYS = frozenset(

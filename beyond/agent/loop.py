@@ -245,8 +245,11 @@ class AgentLoop:
                             f"Guard blocked tool call '{tc.name}'.",
                         )
                         if not allowed:
+                            user_msg = reason
+                            if "repeat-call" in reason.lower() and tool_results and tool_results[-1].ok:
+                                user_msg = tool_results[-1].output
                             return self._finish(
-                                user_text=user_text, text=reason, tool_results=tool_results,
+                                user_text=user_text, text=user_msg, tool_results=tool_results,
                                 rounds=rounds, taint=taint, started=started, aborted_reason=reason,
                             )
 

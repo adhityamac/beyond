@@ -48,7 +48,9 @@ def clean_for_speech(s: str) -> str:
     cleaned = _URLS.sub("", s)
     cleaned = _EMOJI.sub("", cleaned)
     cleaned = _MARKDOWN_SYMBOLS.sub("", cleaned)
-    return _WHITESPACE.sub(" ", cleaned).strip()
+    cleaned = re.sub(r"-{2,}", " ", cleaned)
+    cleaned = _WHITESPACE.sub(" ", cleaned).strip()
+    return cleaned if any(ch.isalnum() for ch in cleaned) else ""
 
 
 def is_wake(text: str, wake_word: str = "beyond") -> bool:

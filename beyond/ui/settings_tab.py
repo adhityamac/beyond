@@ -15,12 +15,13 @@ from PySide6.QtWidgets import (
 from beyond.ui.config_persist import (
     discover_plugins, load_raw_toml, save_config_updates, set_plugin_enabled,
 )
-from beyond.ui.theme import HUD_BORDER, HUD_MUTED, HUD_SURFACE
+from beyond.ui.theme import DEFAULT_ORB_ACCENT, HUD_BORDER, HUD_MUTED, HUD_SURFACE
 
 _VRAM_PROFILES = ("standard", "high-vram")
 _TTS_ENGINES = ("auto", "local", "edge", "sapi")
 _VOICE_PRESETS = ("en-GB-RyanNeural", "en-US-GuyNeural", "en-GB-SoniaNeural", "en-US-JennyNeural")
 _STT_SIZES = ("tiny.en", "base.en", "small.en", "medium.en", "large-v3")
+_ORB_ACCENTS = (DEFAULT_ORB_ACCENT, "#10b981", "#06b6d4", "#f59e0b", "#ff2a1f")
 
 __all__ = ["SettingsExtensionsTab"]
 
@@ -37,6 +38,12 @@ def _card(title: str) -> tuple[QFrame, QVBoxLayout]:
     lbl.setStyleSheet("font-weight: 600; font-size: 12px;")
     layout.addWidget(lbl)
     return frame, layout
+
+
+def _add_buddy_row(form: QFormLayout, text: str, widget: QWidget) -> None:
+    lbl = QLabel(text)
+    lbl.setBuddy(widget)
+    form.addRow(lbl, widget)
 
 
 def _set_combo_value(combo: QComboBox, value: str) -> None:
@@ -58,6 +65,7 @@ class SettingsExtensionsTab(QWidget):
 
     settings_saved = Signal(object)
     extension_toggled = Signal(str, str, bool)
+    orb_accent_changed = Signal(str)
 
     def __init__(
         self,
@@ -96,25 +104,37 @@ class SettingsExtensionsTab(QWidget):
         form = QFormLayout()
         form.setSpacing(5)
         self._vram_combo = QComboBox(perf_card)
+        self._vram_combo.setAccessibleName("VRAM Profile")
         self._vram_combo.addItems(list(_VRAM_PROFILES))
-        form.addRow("VRAM Profile", self._vram_combo)
+        _add_buddy_row(form, "VRAM Profile", self._vram_combo)
 
         self._tts_engine_combo = QComboBox(perf_card)
+        self._tts_engine_combo.setAccessibleName("TTS Engine")
         self._tts_engine_combo.addItems(list(_TTS_ENGINES))
-        form.addRow("TTS Engine", self._tts_engine_combo)
+        _add_buddy_row(form, "TTS Engine", self._tts_engine_combo)
 
         self._voice_combo = QComboBox(perf_card)
+        self._voice_combo.setAccessibleName("Voice")
         self._voice_combo.setEditable(True)
         self._voice_combo.addItems(list(_VOICE_PRESETS))
-        form.addRow("Voice", self._voice_combo)
+        _add_buddy_row(form, "Voice", self._voice_combo)
 
         self._tts_rate_edit = QLineEdit("+5%", perf_card)
-        form.addRow("TTS Rate", self._tts_rate_edit)
+        self._tts_rate_edit.setAccessibleName("TTS Rate")
+        _add_buddy_row(form, "TTS Rate", self._tts_rate_edit)
 
         self._stt_size_combo = QComboBox(perf_card)
+        self._stt_size_combo.setAccessibleName("STT Size")
         self._stt_size_combo.setEditable(True)
         self._stt_size_combo.addItems(list(_STT_SIZES))
-        form.addRow("STT Size", self._stt_size_combo)
+        _add_buddy_row(form, "STT Size", self._stt_size_combo)
+
+        self._orb_accent_combo = QComboBox(perf_card)
+        self._orb_accent_combo.setAccessibleName("Orb Accent")
+        self._orb_accent_combo.setEditable(True)
+        self._orb_accent_combo.addItems(list(_ORB_ACCENTS))
+        self._orb_accent_combo.currentTextChanged.connect(self.orb_accent_changed.emit)
+        _add_buddy_row(form, "Orb Accent", self._orb_accent_combo)
         perf_layout.addLayout(form)
 
         self._wake_cb = QCheckBox("Wake Word Enabled", perf_card)
@@ -186,6 +206,7 @@ class SettingsExtensionsTab(QWidget):
         _set_combo_value(self._voice_combo, str(raw.get("voice", getattr(cfg, "voice", "en-GB-RyanNeural"))))
         self._tts_rate_edit.setText(str(raw.get("tts_rate", getattr(cfg, "tts_rate", "+5%"))))
         _set_combo_value(self._stt_size_combo, str(raw.get("stt_size", getattr(cfg, "stt_size", "small.en"))))
+        _set_combo_value(self._orb_accent_combo, str(raw.get("orb_accent", getattr(cfg, "orb_accent", DEFAULT_ORB_ACCENT))))
         self._wake_cb.setChecked(bool(raw.get("wake_enabled", getattr(cfg, "wake_enabled", True))))
         self._barge_in_cb.setChecked(bool(raw.get("barge_in_enabled", getattr(cfg, "barge_in_enabled", True))))
         self._aec_cb.setChecked(bool(raw.get("aec_enabled", getattr(cfg, "aec_enabled", True))))
@@ -233,7 +254,11 @@ class SettingsExtensionsTab(QWidget):
                 continue
             enabled = bool(entry.get("enabled", True))
             detail = str(entry.get("url") or entry.get("command") or "stdio")
-            cb = QCheckBox(f"{name} ({detail})")
+            label = f"{name} ({detail})"
+            short = label if len(label) <= 42 else f"{label[:39]}..."
+            cb = QCheckBox(short)
+            cb.setToolTip(label)
+            cb.setAccessibleName(label)
             cb.setChecked(enabled)
             self._mcp_layout.addWidget(cb)
             self._mcp_checks[name] = (enabled, cb)
@@ -246,6 +271,7 @@ class SettingsExtensionsTab(QWidget):
             "voice": self._voice_combo.currentText().strip() or "en-GB-RyanNeural",
             "tts_rate": self._tts_rate_edit.text().strip() or "+5%",
             "stt_size": self._stt_size_combo.currentText().strip() or "small.en",
+            "orb_accent": self._orb_accent_combo.currentText().strip() or DEFAULT_ORB_ACCENT,
             "wake_enabled": self._wake_cb.isChecked(),
             "barge_in_enabled": self._barge_in_cb.isChecked(),
             "aec_enabled": self._aec_cb.isChecked(),

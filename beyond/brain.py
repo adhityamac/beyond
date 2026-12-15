@@ -99,7 +99,7 @@ class _ChatFnLLM:
             "messages": serialized,
             "stream": True,
             "keep_alive": getattr(self._brain.config, "keep_alive", "20m"),
-            "options": {"num_ctx": 8192, "temperature": 0.7},
+            "options": {"num_ctx": 8192, "temperature": 0.2},
         }
         if self._brain.tools_enabled and tools:
             kw["tools"] = tools

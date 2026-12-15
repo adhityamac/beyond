@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 from pathlib import Path
 import urllib.error
 import urllib.request
@@ -58,6 +59,11 @@ def test_webhook_channel_ssrf_and_redaction(monkeypatch) -> None:
 
     posted: list[tuple[str, dict]] = []
     monkeypatch.setenv("SLACK_TEST_KEY", "secret_val_998877")
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
     ch = WebhookChannel(
         "https://hooks.slack.com/services/T0/B0/XX",
         kind="slack",

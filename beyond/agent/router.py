@@ -31,7 +31,7 @@ _GROUP_RULES: tuple[_GroupRule, ...] = (
     _GroupRule(
         groups=frozenset({"windows"}),
         pattern=re.compile(
-            r"\b(window|snap|tile|focus|switch to|minimize|maximize|restore|close)\b",
+            r"\b(window|windows|running|snap|tile|focus|switch to|minimize|maximize|restore|close)\b",
             re.I,
         ),
         candidates=(
@@ -61,10 +61,10 @@ _GROUP_RULES: tuple[_GroupRule, ...] = (
     _GroupRule(
         groups=frozenset({"apps"}),
         pattern=re.compile(
-            r"\b(open|launch|start|app|notepad|chrome|edge|vscode|spotify|calculator|paint|explorer)\b",
+            r"\b(open|launch|start|app|apps|notepad|chrome|edge|brave|vscode|spotify|calculator|paint|explorer)\b",
             re.I,
         ),
-        candidates=("open_app", "open_path", "focus_window", "run_routine", "search_web"),
+        candidates=("open_app", "list_windows", "open_path", "focus_window", "search_web"),
     ),
     _GroupRule(
         groups=frozenset({"timers"}),
@@ -77,10 +77,10 @@ _GROUP_RULES: tuple[_GroupRule, ...] = (
     _GroupRule(
         groups=frozenset({"system"}),
         pattern=re.compile(
-            r"\b(volume|mute|unmute|louder|quieter|sound|audio|music|song|play|pause|next|previous|brightness|dim|bright)\b",
+            r"\b(volume|mute|unmute|louder|quieter|sound|audio|music|song|play|pause|next|previous|spotify|brightness|dim|bright)\b",
             re.I,
         ),
-        candidates=("volume_control", "media_control", "brightness_control", "open_app"),
+        candidates=("volume_control", "media_control", "play_spotify", "brightness_control", "open_app"),
     ),
     _GroupRule(
         groups=frozenset({"system", "proactive"}),

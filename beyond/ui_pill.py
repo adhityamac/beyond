@@ -262,9 +262,12 @@ class StatusPill:
                 "bg": PILL_BG,
                 "fg": PILL_SUBTLE,
                 "bd": 0,
-                "highlightthickness": 0,
+                "highlightthickness": 1,
+                "highlightcolor": PILL_FG,
+                "highlightbackground": PILL_BG,
                 "font": ("Segoe UI", 8),
-                "padx": 4,
+                "padx": 6,
+                "pady": 4,
             }
             if self._on_mute is not None:
                 mute_text = "Unmute" if self.is_muted else "Mute"
@@ -272,11 +275,14 @@ class StatusPill:
                     frame, text=mute_text, command=self.toggle_mute, **btn_kw
                 )
                 self._mute_btn.pack(side="left", padx=(6, 0))
+                self._mute_btn.bind("<Return>", lambda _e: self.toggle_mute())
             if self._on_stop is not None:
                 stop_btn = button_cls(
                     frame, text="Stop", command=self.trigger_stop, **btn_kw
                 )
                 stop_btn.pack(side="left", padx=(4, 0))
+                stop_btn.bind("<Return>", lambda _e: self.trigger_stop())
+                root.bind("<Escape>", lambda _e: self.trigger_stop())
 
         for widget in (root, frame, canvas, label):
             widget.bind("<ButtonPress-1>", self._on_press)

@@ -60,6 +60,7 @@ def test_hud_offscreen_state_transcript_input_and_confirm() -> None:
     hud.start()
     try:
         assert hud._widget is not None
+        hud._widget.waveform._tick()
         hud.set_state("listening")
         hud.push_level(0.6)
         _pump_events()

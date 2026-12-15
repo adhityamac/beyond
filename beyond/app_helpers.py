@@ -182,7 +182,10 @@ def start_tray(
         nonlocal pill_visible
         if pill is None:
             return
-        pill_visible = not pill_visible
+        if hasattr(pill, "is_visible"):
+            pill_visible = not bool(pill.is_visible())
+        else:
+            pill_visible = not pill_visible
         pill.set_visible(pill_visible)
 
     def _toggle_dnd() -> None:

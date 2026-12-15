@@ -11,6 +11,9 @@ from beyond.core.events import (
     ConfirmationRequested,
     ConfirmationResolved,
     EventBus,
+    StateChanged,
+    ToolExecuted,
+    TurnCompleted,
     TurnToken,
 )
 
@@ -32,6 +35,28 @@ def attach_hud_events(bus: EventBus, hud: Any) -> None:
             ConfirmationResolved,
             lambda _ev: hud.hide_confirmation(),
         )
+    if hasattr(hud, "set_tool_active"):
+        def _on_tool(ev: ToolExecuted) -> None:
+            hud.set_tool_active(True)
+            if not ev.ok and hasattr(hud, "trigger_error"):
+                hud.trigger_error()
+
+        bus.subscribe(ToolExecuted, _on_tool)
+    if hasattr(hud, "trigger_done"):
+        def _on_turn_done(_ev: TurnCompleted) -> None:
+            if hasattr(hud, "set_tool_active"):
+                hud.set_tool_active(False)
+            hud.trigger_done()
+
+        bus.subscribe(TurnCompleted, _on_turn_done)
+    if hasattr(hud, "trigger_wake"):
+        def _on_state_changed(ev: StateChanged) -> None:
+            if ev.previous == "idle" and ev.current == "listening":
+                hud.trigger_wake()
+            if ev.current != "thinking" and hasattr(hud, "set_tool_active"):
+                hud.set_tool_active(False)
+
+        bus.subscribe(StateChanged, _on_state_changed)
 
 
 def run_hud_loop(
@@ -109,6 +134,8 @@ def run_hud_loop(
                 continue
             if stop_requested.is_set() or not text:
                 continue
+            if _source != "voice":
+                print(f"You: {text}")
             turn_done.clear()
             try:
                 brain.think(history, text)

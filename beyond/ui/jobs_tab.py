@@ -86,6 +86,7 @@ class JobsUndoTab(QWidget):
         top_row.addWidget(self._status_label, stretch=1)
 
         self._refresh_btn = QPushButton("Refresh", self)
+        self._refresh_btn.setAccessibleName("Refresh jobs and undo history")
         self._refresh_btn.clicked.connect(self.refresh)
         top_row.addWidget(self._refresh_btn)
         root.addLayout(top_row)
@@ -166,6 +167,7 @@ class JobsUndoTab(QWidget):
             row.addWidget(label, stretch=1)
             if status_val in _ACTIVE_JOB_STATUSES:
                 cancel_btn = QPushButton("Cancel")
+                cancel_btn.setAccessibleName(f"Cancel job {job.name}")
                 cancel_btn.clicked.connect(lambda _chk=False, jid=job.job_id: self._cancel_job(jid))
                 row.addWidget(cancel_btn)
             layout.addLayout(row)
@@ -211,6 +213,7 @@ class JobsUndoTab(QWidget):
             lbl.setStyleSheet("font-size: 11.5px;")
             row.addWidget(lbl, stretch=1)
             btn = QPushButton("Rollback")
+            btn.setAccessibleName(f"Rollback {item.label}")
             btn.clicked.connect(lambda _chk=False, u=item: self._trigger_rollback(u))
             row.addWidget(btn)
             layout.addLayout(row)

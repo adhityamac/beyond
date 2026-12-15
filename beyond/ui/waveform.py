@@ -17,8 +17,10 @@ class WaveformWidget(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(44, 22)
+        self.setFixedSize(48, 24)
         self._state = "idle"
+        self._muted = False
+        self._followup = False
         self._target_level = 0.0
         self._smooth_level = 0.0
         self._phase = 0.0
@@ -34,11 +36,29 @@ class WaveformWidget(QWidget):
         self._state = normalized if normalized in STATE_STYLES else "idle"
         if self._state in {"idle", "dnd"}:
             self._target_level = 0.0
+        if self._state != "dnd" and not self._muted and not self._timer.isActive():
+            self._timer.start()
         self.update()
 
     def set_level(self, level: float) -> None:
         """Set normalized audio level in [0.0, 1.0]."""
         self._target_level = max(0.0, min(1.0, float(level)))
+        if self._target_level > 0.005 and not self._timer.isActive():
+            self._timer.start()
+
+    def set_muted(self, muted: bool) -> None:
+        """Dim waveform bars when Mic Mute is active."""
+        self._muted = bool(muted)
+        if self._muted:
+            self._target_level = 0.0
+        elif not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
+    def set_followup(self, active: bool) -> None:
+        """Indicate whether the post-reply follow-up listening window is active."""
+        self._followup = bool(active)
+        self.update()
 
     def _tick(self) -> None:
         self._phase += 0.22
@@ -48,11 +68,17 @@ class WaveformWidget(QWidget):
         elif self._state == "thinking":
             target = 0.22 + 0.14 * abs(math.sin(self._phase * 0.5))
         elif self._state == "listening":
-            target = max(0.12, self._target_level)
-        else:
+            target = max(0.16, self._target_level)
+        elif self._muted or self._state == "dnd":
             target = 0.0
+        else:
+            target = 0.07 + 0.04 * abs(math.sin(self._phase * 0.25))
 
         self._smooth_level += (target - self._smooth_level) * 0.28
+        if (self._muted or self._state == "dnd") and self._smooth_level < 0.005:
+            self._smooth_level = 0.0
+            if self._timer.isActive():
+                self._timer.stop()
         self.update()
 
     def stop(self) -> None:
@@ -69,7 +95,7 @@ class WaveformWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         color_hex, _ = STATE_STYLES.get(self._state, STATE_STYLES["idle"])
-        color = QColor(color_hex)
+        color = QColor("#52525b" if self._muted else color_hex)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(color)
 

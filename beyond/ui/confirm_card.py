@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from beyond.ui.theme import HUD_TEXT, HUD_WARN_BG, HUD_WARN_BORDER, HUD_WARN_TEXT
+
 
 class ConfirmationCard(QFrame):
     """Inline confirmation prompt for Tier-2 (CONFIRM_REQUIRED) tool calls."""
@@ -22,10 +24,11 @@ class ConfirmationCard(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("ConfirmCard")
+        self.setAccessibleName("Tool confirmation prompt")
         self.setStyleSheet(
-            "QFrame#ConfirmCard {"
-            "  background-color: rgba(245, 158, 11, 28);"
-            "  border: 1px solid rgba(245, 158, 11, 140);"
+            f"QFrame#ConfirmCard {{"
+            f"  background-color: {HUD_WARN_BG};"
+            f"  border: 1px solid {HUD_WARN_BORDER};"
             "  border-radius: 12px;"
             "}"
         )
@@ -35,20 +38,21 @@ class ConfirmationCard(QFrame):
         layout.setSpacing(6)
 
         self._title = QLabel("Confirmation Required")
-        self._title.setStyleSheet("font-weight: 600; font-size: 12px; color: #fbbf24;")
+        self._title.setStyleSheet(f"font-weight: 600; font-size: 12px; color: {HUD_WARN_TEXT};")
         layout.addWidget(self._title)
 
         self._details = QLabel("")
         self._details.setWordWrap(True)
-        self._details.setStyleSheet("font-size: 12px; color: #f4f4f5;")
+        self._details.setStyleSheet(f"font-size: 12px; color: {HUD_TEXT};")
         layout.addWidget(self._details)
 
         self._progress = QProgressBar()
+        self._progress.setAccessibleName("Confirmation timeout remaining")
         self._progress.setTextVisible(False)
         self._progress.setFixedHeight(4)
         self._progress.setStyleSheet(
-            "QProgressBar { background: rgba(255,255,255,25); border-radius: 2px; }"
-            "QProgressBar::chunk { background: #f59e0b; border-radius: 2px; }"
+            "QProgressBar { background: rgba(15, 23, 42, 24); border-radius: 2px; }"
+            "QProgressBar::chunk { background: #d97706; border-radius: 2px; }"
         )
         layout.addWidget(self._progress)
 
@@ -56,8 +60,12 @@ class ConfirmationCard(QFrame):
         btn_row.setSpacing(8)
         self._approve_btn = QPushButton("Approve")
         self._approve_btn.setObjectName("ApproveBtn")
+        self._approve_btn.setAccessibleName("Approve tool execution")
+        self._approve_btn.setMinimumHeight(28)
         self._deny_btn = QPushButton("Deny")
         self._deny_btn.setObjectName("DenyBtn")
+        self._deny_btn.setAccessibleName("Deny tool execution")
+        self._deny_btn.setMinimumHeight(28)
         btn_row.addWidget(self._approve_btn)
         btn_row.addWidget(self._deny_btn)
         layout.addLayout(btn_row)

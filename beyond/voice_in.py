@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import collections
 import queue
+import re
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -49,6 +51,27 @@ def calibrate(sample_rate: int = 16000, configured_rms: float | None = None) -> 
     return max(0.012, rms(samples) * 3)
 
 
+_SILENCE_HALLUCINATIONS = frozenset({
+    "and", "the", "you", "bye", "so", "but", "or", "um", "uh", "hmm", "hm",
+    "oh", "ah", "thank you", "thanks", "thanks for watching",
+})
+
+
+def _is_hallucination(text: str) -> bool:
+    """Return True for obvious Whisper silence hallucinations (e.g. 'Bye. Bye. Bye.', 'and')."""
+    tokens = re.findall(r"[a-z0-9']+", text.lower())
+    if not tokens:
+        return True
+    phrase = " ".join(tokens)
+    if phrase in _SILENCE_HALLUCINATIONS:
+        return True
+    if len(tokens) >= 3 and len(set(tokens)) == 1:
+        return True
+    if len(tokens) >= 6 and len(set(tokens)) <= 2 and tokens[0] == tokens[2] == tokens[4]:
+        return True
+    return False
+
+
 def transcribe(
     model: Any, audio: np.ndarray | None, sample_rate: int = 16000, beam: int = 1, **kw: Any
 ) -> str:
@@ -61,7 +84,15 @@ def transcribe(
         audio, vad_filter=True, beam_size=beam,
         condition_on_previous_text=False, no_speech_threshold=0.6, **kw,
     )
-    return " ".join(s.text.strip() for s in segs).strip()
+    kept = [
+        s.text.strip()
+        for s in segs
+        if getattr(s, "no_speech_prob", 0.0) <= 0.55
+        and getattr(s, "avg_logprob", 0.0) >= -1.0
+        and s.text.strip()
+    ]
+    text = " ".join(kept).strip()
+    return "" if _is_hallucination(text) else text
 
 
 def record_held(
@@ -139,6 +170,7 @@ class SpeechInput:
         self.speech_rms: float | None = float(speech_rms) if speech_rms is not None and speech_rms > 0 else None
         self.stt_model, self.wake_model, self.stt = stt_model, wake_model, stt
         self.on_state, self.on_level = on_state, on_level
+        self._muted = threading.Event()
         self.vad: VoiceActivityDetector = vad or VoiceActivityDetector(model_path=vad_model_path, threshold=vad_threshold, sample_rate=sample_rate)
         self.aec = aec if aec is not None else (create_aec(sample_rate) if aec_enabled else None)
         self.barge_in_gate = BargeInGate(
@@ -150,6 +182,18 @@ class SpeechInput:
             lambda a: self._transcribe_audio(a, beam=1),
             on_partial=on_partial, bus=bus, interval_s=partial_interval_s, min_samples=int(sample_rate * 0.4),
         )
+
+    def set_muted(self, muted: bool) -> None:
+        """Pause or resume microphone capture (Mic Mute, distinct from DND)."""
+        if muted:
+            self._muted.set()
+            self._emit_state("idle")
+        else:
+            self._muted.clear()
+
+    def is_muted(self) -> bool:
+        """Return True when Mic Mute is active."""
+        return self._muted.is_set()
 
     def set_speaking(self, speaking: bool) -> None:
         """Notify the barge-in gate whether TTS playback is currently active."""
@@ -178,7 +222,9 @@ class SpeechInput:
         except Exception as exc:
             raise RuntimeError(f"Failed to open audio input device: {exc}") from exc
 
-    def _collect_followup(self) -> np.ndarray | None:
+    def _collect_followup(self, no_speech_timeout: float = 5.0) -> np.ndarray | None:
+        if self._muted.is_set():
+            return None
         threshold = self.speech_rms if self.speech_rms is not None else self.calibrate()
         q: queue.Queue[np.ndarray] = queue.Queue()
         stream = self._open_stream(q)
@@ -186,7 +232,10 @@ class SpeechInput:
         self._emit_state("listening")
         try:
             with stream:
-                return collect_until_silence(q, speech_rms=threshold, vad=self.vad, on_blocks=self.partial_emitter.maybe_emit)
+                return collect_until_silence(
+                    q, speech_rms=threshold, no_speech_timeout=no_speech_timeout,
+                    vad=self.vad, on_blocks=self.partial_emitter.maybe_emit,
+                )
         except RuntimeError:
             raise
         except Exception as exc:
@@ -214,10 +263,10 @@ class SpeechInput:
         heard = transcribe(
             self.wake_model, np.concatenate(list(ring)),
             sample_rate=self.sample_rate, language="en",
-            initial_prompt=f"Hey {self.wake_word.capitalize()}.",
         )
         if not is_wake(heard, self.wake_word):
             return None
+        self._emit_state("listening")
         queued: list[np.ndarray] = []
         while True:
             try:
@@ -243,7 +292,6 @@ class SpeechInput:
         last_check: float | None = None
         stream = self._open_stream(q)
 
-        self._emit_state("listening")
         try:
             with stream:
                 while True:
@@ -251,7 +299,10 @@ class SpeechInput:
                         blk = q.get(timeout=0.1)
                     except queue.Empty:
                         blk = None
+                    if self._muted.is_set():
+                        continue
                     if keyboard.is_pressed(self.hotkey):
+                        self._emit_state("listening")
                         beep(self.sample_rate)
                         self.partial_emitter.reset()
                         return record_held(q, self.hotkey, on_blocks=self.partial_emitter.maybe_emit), "hotkey"
@@ -290,7 +341,13 @@ class SpeechInput:
         final = text if trigger != "wake" else strip_wake_prefix(text, self.wake_word)
         if trigger == "wake" and not final:
             beep(self.sample_rate)
-            follow = self._collect_followup()
-            final = strip_wake_prefix(self._transcribe_audio(follow), self.wake_word) if follow is not None else ""
+            final = self.listen_followup(no_speech_timeout=5.0)
         self.partial_emitter.emit_final(final)
         return final
+
+    def listen_followup(self, no_speech_timeout: float = 6.0) -> str:
+        """Open a brief follow-up listening window without wake word or hotkey."""
+        if self.stt is None and self.stt_model is None:
+            raise RuntimeError("STT model is not loaded; call load_models() first.")
+        follow = self._collect_followup(no_speech_timeout=no_speech_timeout)
+        return strip_wake_prefix(self._transcribe_audio(follow), self.wake_word) if follow is not None else ""

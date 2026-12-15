@@ -18,6 +18,7 @@ from beyond.tools.routines import make_routine_tools
 from beyond.tools.system import (
     brightness_control,
     media_control,
+    play_spotify,
     system_power,
     system_status,
     volume_control,
@@ -91,6 +92,7 @@ def build_tool_registry(
         system_status,
         volume_control,
         media_control,
+        play_spotify,
         brightness_control,
         system_power,
         make_web_reader_tool(),
